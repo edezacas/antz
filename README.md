@@ -11,5 +11,6 @@ when the agent is configured for native execution.
 The CLI and its companion skill are in design on the `next` branch. The original
 workflow and installation instructions are available at the annotated `legacy` tag.
 
-See the [research notes and proposed first iteration](docs/research.md) for the
-installed harness versions, compatibility findings and outstanding decisions.
+The [specification and implementation plan](docs/spec.md) defines the first
+read-only Codex iteration and its acceptance tests. The [research notes](docs/research.md)
+record the CLI probes and compatibility findings behind it.
