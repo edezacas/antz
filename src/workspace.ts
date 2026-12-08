@@ -37,16 +37,20 @@ export function workspace(cwd: string, localRoot?: string) {
   return { project: cwd, runs: join(homedir(), '.local', 'state', 'antz', 'runs') };
 }
 
-export function rejectTracked(root: string) {
-  const tracked = git(root, 'ls-files', '-z', '--', '.antz');
+export function rejectTracked(root: string, path = '.antz') {
+  const tracked = git(root, '--literal-pathspecs', 'ls-files', '-z', '--', path);
   if (tracked.status !== 0) throw new Error('Cannot inspect tracked .antz files');
   if (tracked.stdout) throw new Error('Tracked files under .antz/ prevent use of the antz run store');
 }
 
-export async function protectGit(root: string) {
-  rejectTracked(root);
+export async function protectGit(root: string, configRoot = root) {
+  if (!insideProject(root, configRoot)) throw new Error('Configuration directory is outside this Git worktree');
+  const directory = relative(root, join(configRoot, '.antz')).split(sep).join('/');
+  if (/[\r\n]/.test(directory)) throw new Error('Git exclusion cannot represent a directory with a line break');
+  const rule = '/' + directory.replace(/[\\[*?\]]/g, '\\$&') + '/';
+  rejectTracked(root, directory);
   const ignore = () => {
-    const check = git(root, 'check-ignore', '--quiet', '--no-index', '--', '.antz/');
+    const check = git(root, 'check-ignore', '--quiet', '--no-index', '--', directory + '/');
     if (check.status !== 0 && check.status !== 1) throw new Error('Cannot verify Git exclusion for .antz/');
     return check.status === 0;
   };
@@ -74,9 +78,9 @@ export async function protectGit(root: string) {
         throw new Error('Git local exclude must be a regular file');
       }
       const existing = existingFile ? readFileSync(exclude, 'utf8') : '';
-      if (!existing.split(/\r?\n/).includes('/.antz/')) {
+      if (!existing.split(/\r?\n/).includes(rule)) {
         const separator = !existing || existing.endsWith('\n') ? '' : '\n';
-        writeFileSync(fd, existing + separator + '/.antz/\n');
+        writeFileSync(fd, existing + separator + rule + '\n');
         if (existingFile) fchmodSync(fd, existingFile.mode & 0o777);
         renameSync(lock, exclude);
         transferred = true;

@@ -10,7 +10,14 @@ const home = homedir();
 const mode = readFileSync(join(home, 'mode'), 'utf8');
 appendFileSync(join(home, 'calls'), command + '\n');
 
-if (command === 'app-server') {
+if (command === 'debug' && args[0] === 'models') {
+  console.log(JSON.stringify({ models: [{
+    slug: 'fixture-model', visibility: 'list',
+    supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }],
+  }, {
+    slug: 'fixture-no-effort', visibility: 'list', supported_reasoning_levels: [],
+  }] }));
+} else if (command === 'app-server') {
   const input = createInterface({ input: process.stdin });
   for await (const line of input) {
     const { id, method, params } = JSON.parse(line);

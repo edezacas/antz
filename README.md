@@ -6,16 +6,34 @@ The orchestrator supplies a Markdown agent definition and a message. antz resolv
 the route and returns either the external session's final reply or a native route
 for the orchestrator to handle.
 
-## Run from a checkout
+## Install from a checkout
 
-Use Node.js 22.20 or newer. Install dependencies and build with `npm ci` and
-`npm run build`. Place a configured Codex CLI on PATH for external runs.
+Use Node.js 22.20 or newer. From the antz checkout, build and install the npm
+package. The command should be on PATH in the terminal you use as the orchestrator.
 
-Set the route in the project's `.antz/config.json` or in
-`~/.config/antz/config.json`. Use a model available to your Codex account.
-When the calling workflow checks Git before the first antz run, use global
-configuration or exclude the local file first. In a worktree,
-`git rev-parse --git-path info/exclude` identifies where to add `/.antz/`.
+```sh
+npm ci
+antz_package=$(npm pack --silent) && npm install -g "./$antz_package"
+antz --version
+```
+
+## Configure a workspace
+
+Put Codex on PATH and sign in with Codex. Run `antz config` from your workspace
+and add the names declared in your agents' Markdown files. Choose a harness,
+model, effort and access. The editor displays the native catalog when available
+and accepts an exact model ID. It checks local Codex permissions before saving
+and shows any conditions you need to address before running.
+
+Use `antz config --global` for personal defaults, `antz config --local` for
+an explicit project override, and `antz config --show` to see effective values
+and their sources. Select native to override an inherited external route.
+Remove the local entry to inherit the global route again.
+
+The editor uses `.antz/config.json` or `~/.config/antz/config.json` and
+verifies Git's local exclude before saving inside a worktree. If you edit JSON
+by hand and your workflow requires a clean tree from the start, add
+`/.antz/` to the path returned by `git rev-parse --git-path info/exclude`.
 
 ```json
 {
@@ -30,16 +48,14 @@ Give the agent Markdown file a YAML `name: reader` in its frontmatter. Put its
 instructions in the body and list any required skills in `skills`. Run these
 commands from the workspace. Required skills must be available in the
 project's `.agents/skills/` or `~/.agents/skills/`. In the example,
-`$antz_checkout` is the absolute path to this repository and `$run_id` is the
-ID returned by `run`.
+`$run_id` is the ID returned by `run`.
 
 ```sh
-node "$antz_checkout/dist/cli.js" config --show
-node "$antz_checkout/dist/cli.js" run --agent ./reader.md --prompt-file ./task.txt
-node "$antz_checkout/dist/cli.js" resume "$run_id" --prompt "Check the second fixture."
-node "$antz_checkout/dist/cli.js" watch
-node "$antz_checkout/dist/cli.js" watch "$run_id"
-node "$antz_checkout/dist/cli.js" clean
+antz run --agent ./reader.md --prompt-file ./task.txt
+antz resume "$run_id" --prompt "Check the second fixture."
+antz watch
+antz watch "$run_id"
+antz clean
 ```
 
 Codex runs default to read-only workspace access. An agent with
@@ -48,7 +64,9 @@ Codex runs default to read-only workspace access. An agent with
 Resumptions use the stored access and check current native settings. Active
 MCP servers, plugins, hooks and command policy files can block a turn when
 antz cannot verify its restrictions. The diagnostic identifies the blocking
-configuration.
+configuration. If your main Codex home has incompatible settings, you can configure
+and sign in to a separate Codex home and start your orchestrator with that
+`CODEX_HOME`.
 
 Run `watch` from a separate terminal in the same project. With a run ID it
 replays the recorded activity and follows the current turn to completion.
@@ -68,12 +86,18 @@ absolute `ANTZ_LIVE_CODEX_BIN` and an authenticated, disposable
 
 ## Install the companion skill
 
-Put the built `antz` executable on PATH, then install the skill from the checkout.
-Select your orchestrator with the skill installer's agent option. This command
-installs it for Claude Code.
+Install the skill into the orchestrator that launches and resumes agents. This
+command installs it for Claude Code.
 
 ```sh
-npx skills add "$antz_checkout" --skill antz -a claude-code
+npx skills add edezacas/antz --skill antz -a claude-code -g
+```
+
+With the ai-factory plugin, install its required skills in the shared Codex
+location if you use its implementer and verifier externally.
+
+```sh
+npx skills add edezacas/ai-factory --skill tdd code-design review-change -a codex -g
 ```
 
 The skill is discoverable before subagent launch or resume. It routes using the
@@ -88,5 +112,6 @@ test.
 
 See the [specification and implementation plan](docs/spec.md) for command
 contracts and later stages. The [research notes](docs/research.md) record the CLI
-probes and compatibility findings. The annotated `legacy` tag preserves the
+probes and compatibility findings. The [release procedure](docs/release.md)
+covers package checks and publication. The annotated `legacy` tag preserves the
 original workflow and installation instructions.

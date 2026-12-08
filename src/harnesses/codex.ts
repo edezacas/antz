@@ -1,11 +1,11 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Run } from '../runs.js';
-import { record, type CodexAccess, type CodexRoute } from '../config.js';
+import { codexEfforts, record, type CodexAccess, type CodexRoute } from '../config.js';
 import { insideProject } from '../workspace.js';
 
 const policy = [
@@ -30,7 +30,7 @@ export function checkAgentAccess(fields: Record<string, unknown>, access: CodexA
   }
 }
 
-function findCodex() {
+export function findCodex(): string | undefined {
   for (const directory of (process.env.PATH ?? '').split(delimiter)) {
     const candidate = resolve(directory, 'codex');
     try {
@@ -41,7 +41,29 @@ function findCodex() {
       if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'EACCES') throw error;
     }
   }
-  throw new Error('Codex executable not found on PATH');
+}
+
+export function codexModels(binary: string, cwd: string) {
+  const result = spawnSync(binary, ['debug', 'models'], {
+    cwd, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  if (result.status !== 0 || result.error) return [];
+  try {
+    const catalog: unknown = JSON.parse(result.stdout);
+    if (!record(catalog) || !Array.isArray(catalog.models)) return [];
+    return catalog.models.flatMap((model: unknown) => {
+      if (!record(model) || typeof model.slug !== 'string' || !model.slug.trim() ||
+          (model.visibility !== undefined && model.visibility !== 'list')) return [];
+      const efforts = Array.isArray(model.supported_reasoning_levels)
+        ? model.supported_reasoning_levels.flatMap((level: unknown) =>
+          record(level) && typeof level.effort === 'string' && codexEfforts.includes(level.effort) ? [level.effort] : [])
+        : undefined;
+      return [{ id: model.slug, efforts }];
+    });
+  } catch {
+    return [];
+  }
 }
 
 const configured = (value: unknown) =>
@@ -196,9 +218,14 @@ async function preflight(binary: string, cwd: string, project: string, access: C
   checkSettings(results.get(1)!, results.get(2)!, results.get(3)!, results.get(4)!, project, access);
 }
 
+export async function checkCodexSetup(binary: string, cwd: string, project: string, access: CodexAccess) {
+  await preflight(binary, cwd, project, access, AbortSignal.timeout(10_000));
+}
+
 export async function runCodex(route: CodexRoute,
                                prompt: string, cwd: string, project: string, run: Run, session?: string) {
   const binary = findCodex();
+  if (!binary) throw new Error('Codex executable not found on PATH');
   const cancellation = new AbortController();
   const interrupt = () => cancellation.abort();
   process.once('SIGINT', interrupt);

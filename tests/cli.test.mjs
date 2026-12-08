@@ -35,6 +35,13 @@ function fixture(t) {
       const dir = scope === 'local' ? join(cwd, '.antz') : join(home, '.config', 'antz');
       writeFileSync(join(dir, 'config.json'), JSON.stringify(value));
     },
+    configure(input, args = [], directory = cwd) {
+      const result = spawnSync(process.execPath, [cli, 'config', ...args], {
+        cwd: directory, env, input, encoding: 'utf8', timeout: 5000,
+      });
+      assert.ifError(result.error);
+      return result;
+    },
     call(args, directory = cwd, extraEnv = {}) {
       const run = spawnSync(process.execPath, [cli, ...args], {
         cwd: directory, env: { ...env, ...extraEnv },
@@ -256,6 +263,7 @@ test('persists run records at the worktree root and excludes them through Git', 
 test('resumes the original Codex session with stored settings and a fresh result', (t) => {
   const project = external(t);
   const original = project.call(runArgs);
+  assert.equal(original.status, 0, original.body.error);
   const id = original.body.id;
   const dir = join(project.cwd, '.antz', 'runs', id);
   const metadata = () => JSON.parse(readFileSync(join(dir, 'metadata.json'), 'utf8'));
@@ -491,4 +499,79 @@ test('rejects unknown access levels and workspaces outside the saved project', (
   assert.equal(project.call(['resume', id, '--prompt', 'Read']).status, 1);
   project.config('local', { agents: { reader: { harness: 'codex', model: 'model', access: 'full' } } });
   assert.equal(project.call(runArgs).status, 2);
+});
+
+test('reports the installed version and documents the commands without a project', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const version = spawnSync(process.execPath, [cli, '--version'], { encoding: 'utf8' });
+  assert.equal(version.status, 0);
+  assert.equal(version.stdout.trim(), pkg.version);
+  const help = spawnSync(process.execPath, [cli, '--help'], { encoding: 'utf8' });
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /config.*--global.*--local.*--show/);
+  assert.match(help.stdout, /resume.*--prompt/);
+});
+
+test('config edits global and local routes, distinguishes native from inherit and changes retention', (t) => {
+  const project = fixture(t);
+  const global = project.configure('1\nreader\n2\ncustom-model\nhigh\n2\n3\n10\n\n', ['--global']);
+  assert.equal(global.status, 0, global.stdout + global.stderr);
+  assert.match(global.stdout, /Codex.*not found/i);
+  const scope = join(project.cwd, 'separate');
+  mkdirSync(scope);
+  project.config('local', { retentionDays: 2 });
+  const local = project.configure('1\nreader\n1\n3\n0\n\n', ['--local'], scope);
+  assert.equal(local.status, 0, local.stdout + local.stderr);
+  assert.match(local.stdout, /custom-model/);
+  const effective = project.call(['config', '--show'], scope).body;
+  assert.equal(effective.agents.reader.harness, 'native');
+  assert.equal(effective.retentionDays.value, 0);
+  const dropped = project.configure('2\nreader\n\n', ['--local'], scope);
+  assert.equal(dropped.status, 0, dropped.stdout + dropped.stderr);
+  assert.deepEqual(project.call(['config', '--show'], scope).body.agents.reader, {
+    harness: 'codex', model: 'custom-model', effort: 'high', access: 'workspace-write',
+    source: join(project.home, '.config', 'antz', 'config.json'),
+  });
+  assert.equal(project.call(['config', '--show']).body.retentionDays.value, 2);
+});
+
+test('config uses the native model catalog and reports preflight conflicts without launching a turn', (t) => {
+  const project = external(t, 'mcp');
+  const result = project.configure('1\nreader\n2\n1\nhigh\n1\n\n');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /fixture-model/);
+  assert.match(result.stdout, /MCP.*writer/);
+  assert.match(result.stdout, /CODEX_HOME/);
+  const saved = project.call(['config', '--show']).body.agents.reader;
+  assert.equal(saved.model, 'fixture-model');
+  assert.equal(saved.effort, 'high');
+  assert.equal(saved.access, 'read-only');
+  const updated = project.configure('1\nreader\n2\n2\n2\n\n');
+  assert.equal(updated.status, 0, updated.stdout + updated.stderr);
+  const noEffort = project.call(['config', '--show']).body.agents.reader;
+  assert.equal(noEffort.model, 'fixture-no-effort');
+  assert.equal(noEffort.effort, undefined);
+  assert.equal(noEffort.access, 'workspace-write');
+  assert.doesNotMatch(readFileSync(join(project.home, 'calls'), 'utf8'), /exec/);
+});
+
+test('config excludes a nested local config and protects tracked configs', (t) => {
+  const project = fixture(t);
+  const gitBin = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  symlinkSync(gitBin, join(project.bin, 'git'));
+  const git = (...args) => execFileSync(gitBin, ['-C', project.cwd, ...args], { encoding: 'utf8' });
+  git('init', '-q');
+  const nested = join(project.cwd, 'nested [scope]');
+  mkdirSync(join(nested, '.antz'), { recursive: true });
+  const path = join(nested, '.antz', 'config.json');
+  writeFileSync(path, '{}');
+  const result = project.configure('1\nreader\n1\n\n', [], nested);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const configPath = 'nested [scope]/.antz/config.json';
+  assert.equal(git('check-ignore', '--', configPath).trim(), configPath);
+  git('--literal-pathspecs', 'add', '-f', '--', configPath);
+  const denied = project.configure('3\n0\n\n', [], nested);
+  assert.equal(denied.status, 2);
+  assert.match(denied.stdout, /Tracked files/);
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).retentionDays, undefined);
 });

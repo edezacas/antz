@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { preparePrompt, readAgent, readText } from './agent.js';
+import { configure } from './config-editor.js';
 import { agentRoute, localConfigRoot, readConfig, retention, showConfig } from './config.js';
 import { checkAgentAccess, runCodex } from './harnesses/codex.js';
 import { cleanRuns, createRun, loadRun, lockRun, runId, running, type Run, type RunResult } from './runs.js';
@@ -125,13 +126,34 @@ async function resumeRun(id: string, message: string, cwd: string) {
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
+  if (command === undefined || (args.length === 0 && ['--help', '-h'].includes(command))) {
+    console.log([
+      'antz delegates tasks across AI coding harnesses.',
+      '', 'antz config [--global | --local | --show]',
+      'antz run --agent <path> (--prompt <text> | --prompt-file <path>)',
+      'antz resume <run-id> (--prompt <text> | --prompt-file <path>)',
+      'antz watch [run-id]',
+      'antz clean',
+      'antz --version',
+    ].join('\n'));
+    return;
+  }
+  if (args.length === 0 && ['--version', '-v'].includes(command)) {
+    const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    console.log(version);
+    return;
+  }
   if ((command === 'run' || command === 'resume') && process.env.ANTZ_CHILD === '1') {
     output({ status: 'failed', error: 'An external agent cannot delegate through antz' }, 1);
     return;
   }
   const cwd = process.cwd();
-  if (command === 'config' && args.length === 1 && args[0] === '--show') {
-    output(showConfig(readConfig(cwd).sources));
+  if (command === 'config') {
+    const [scope] = args;
+    if (scope === '--show' && args.length === 1) output(showConfig(readConfig(cwd).sources));
+    else if (args.length === 0 || (args.length === 1 && (scope === '--local' || scope === '--global'))) {
+      await configure(cwd, scope as '--local' | '--global' | undefined);
+    } else throw new Error('Expected antz config [--global | --local | --show]');
   } else if (command === 'run') {
     const input = argumentsFor(command, args);
     await newRun(input.path!, input.message, cwd);
