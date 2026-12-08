@@ -43,3 +43,26 @@ Start with TypeScript, Node's argument parser, child processes, filesystem and t
 5. **Distribution and acceptance.** Add config editing, retention controls and model selection. Test `npm pack`, install the tarball into a temporary npm prefix, check its bin and file list, and install the skill from the checkout into a fresh client. The public registry returned 404 for `@edezacas/antz` and 200 for unscoped `antz`. No local executable named `antz` was on PATH. Publishing rights and global-bin collisions on another system need a release-time check. The unqualified GitHub skill command targets the remote default branch, currently the legacy workflow. Test the intended release ref before advertising installation. End with a real Opus delegate stage, a GLM implementation, observable activity, a resumed correction, unchanged gate/scope checks and a Codex verification. [npm registry](https://registry.npmjs.org/antz) · [Skills CLI](https://github.com/vercel-labs/skills)
 
 The owner selected read-only workspace access for the first Codex iteration. An enabled MCP tool whose write access prevents that guarantee must cause a pre-launch failure. The [specification and staged acceptance plan](spec.md) incorporates the agreed scope. Session event boundaries, permission enforcement and skill activation still need the listed tests.
+
+## Stage 1 results
+
+Codex 0.174.0 on Linux completed the live checks with `gpt-6.2-sol` and high effort
+in a disposable Git repository. The native tool event included the fixture value,
+the filesystem's rejected write and the failing write exit code. The fixture
+remained unchanged. The decoded report matched Codex's final-message file,
+including its Markdown formatting, and the caller streams excluded intermediate
+tool output. A second run had a different native session ID and did not know the
+first request's marker. A configuration with an enabled MCP server failed before
+a turn. Run the same checks with `npm run test:live` and the scratch settings in
+the README.
+
+The adapter passes a stricter native sandbox and uses the app server to inspect
+effective configuration before launching `codex exec`. It rejects active MCP
+servers and plugins because the CLI cannot establish their write capabilities.
+It also rejects active hooks, command policy files, managed requirements whose
+command rules are not exposed by the RPC, and unsupported permission profiles.
+Command prefix grants can otherwise run outside the ordinary sandbox. This
+check assumes the Codex configuration stays stable between inspection and launch.
+The host's usual Codex profile reports an enabled Postman MCP server. The live
+round trip used an authenticated scratch profile, followed by a scratch profile
+with an incompatible MCP server. [Codex permission profiles](https://learn.chatgpt.com/docs/permissions) · [Codex exec policy](https://github.com/openai/codex/blob/main/codex-rs/core/src/exec_policy.rs)

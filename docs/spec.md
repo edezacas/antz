@@ -1,6 +1,6 @@
 # antz specification and implementation plan
 
-**Status** — Stages 1a and 1b are approved. The first iteration covers fresh Codex runs with read-only workspace access and native routing.
+**Status** — Stages 1a and 1b cover fresh Codex runs with read-only workspace access and native routing. See the [stage 1 results](research.md#stage-1-results) for the live evidence.
 
 ## First iteration
 

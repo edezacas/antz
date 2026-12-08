@@ -1,0 +1,29 @@
+{
+  "name": "@edezacas/antz",
+  "version": "0.1.0",
+  "description": "A lightweight CLI for delegating tasks across AI coding harnesses and models.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "antz": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "prepack": "npm run build",
+    "test:live": "npm run build && node tests/codex.live.mjs"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3"
+  }
+}
