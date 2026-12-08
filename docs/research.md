@@ -1,6 +1,6 @@
 # Cross-harness delegation research
 
-Design review, 2026-12-08. Implementation awaits agreement on the specification and first iteration. The annotated `legacy` tag preserves the pi extension, its experiments and the original workflow. The useful precedent is its separation of visible activity from the reply delivered to the caller. The extension's SDK, agent roles and chain scheduler have no role in the new CLI.
+Design review, 2026-12-08. The annotated `legacy` tag preserves the pi extension, its experiments and the original workflow. The useful precedent is its separation of visible activity from the reply delivered to the caller.
 
 ## The caller and its inputs
 

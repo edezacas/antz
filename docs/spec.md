@@ -1,6 +1,6 @@
 # antz specification and implementation plan
 
-**Status:** proposed for review. The first iteration covers fresh Codex runs with read-only workspace access and native routing. The three routing, skill lookup and access decisions are settled. Implementation begins after review of this specification.
+**Status** — Stages 1a and 1b are approved. The first iteration covers fresh Codex runs with read-only workspace access and native routing.
 
 ## First iteration
 
@@ -40,7 +40,14 @@ Implement one behavior at a time. Start with a failing observable test, make it 
 | 4. Writable agents and OpenCode | Extend access deliberately, with tests for the actual restrictions of each supported harness. Add OpenCode v2 launch and existing-session resume. | Run a GLM task that edits an allowed fixture. Verify independently with the caller's commands. Observe multiple tool events, preserve only the final reply on return, resume the same session and demonstrate failure when that session is deleted. A denied approval terminates with a bounded diagnosis. Validate cancellation against the native service. |
 | 5. Configuration, distribution and acceptance | Interactive config, package and skill installation, end-to-end delegation | From a scratch npm prefix, install the packed CLI and execute its bin. Inspect package contents and install the skill into a fresh client. In ordinary Claude Code with Opus, run ai-factory delegate unchanged. Observe the GLM implementer, force a correction and resume it, run gate/scope checks and invoke the Codex verifier. Check native routing for an unmapped agent and verify the parent transcript contains only final reports or bounded execution errors from antz. |
 
-Stage 1 is the proposed first implementation approval. For its live test, private temporary capture files suffice. Durable history and the user-facing watcher arrive in stage 2. A failed live check remains a failed or unverified acceptance criterion even when deterministic tests pass.
+### Stage 1 work order
+
+1. Start with a failing CLI test for native routing when Codex is unavailable. Add the npm entry point and the minimum YAML and configuration loading needed to make it pass. Cover config precedence, per-agent inheritance and `config --show`.
+2. Add subprocess tests for both prompt options and mandatory skill resolution. Exercise a symlinked skill with a relative asset and verify that a missing skill fails before the harness is invoked.
+3. Check how Codex exposes effective sandbox and MCP settings before a model turn. Test rejection of a configuration whose workspace write access cannot be ruled out. Wire the fresh-session command and add fixture tests for literal final output, malformed or incomplete events, nonzero exits and interruption.
+4. Run the real Codex checks in a disposable Git repository. Compare the returned report with the native final reply, verify that both caller streams exclude intermediate output, confirm two distinct native session IDs and record the denied write and the unchanged fixture. Record which checks passed and which remain unverified.
+
+Use private temporary files for stage 1 capture. Durable history and the watcher arrive in stage 2. A failed live check remains a failed or unverified acceptance criterion even when deterministic tests pass.
 
 ## Contracts for subsequent stages
 
