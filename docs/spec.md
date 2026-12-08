@@ -1,6 +1,6 @@
 # antz specification and implementation plan
 
-**Status** — Stages 1a and 1b cover fresh Codex runs with read-only workspace access and native routing. See the [stage 1 results](research.md#stage-1-results) for the live evidence.
+**Status** — Stages 1 and 2 cover read-only Codex runs, native routing, run records, explicit resume, watch and cleanup. See the [stage results](research.md#stage-2-results) for the live evidence.
 
 ## First iteration
 
@@ -52,7 +52,7 @@ Use private temporary files for stage 1 capture. Durable history and the watcher
 ## Contracts for subsequent stages
 
 * **Store and Git.** Keep runs at the active worktree root even when config is inherited from above it. Outside Git, use the configured directory if present, otherwise the user state directory, grouping runs by original working directory. Before writing inside a repo, use Git's effective local exclude path and verify the exclusion. Detect tracked `.antz/` files before writing. Leave the index and shared ignore rules alone.
-* **Lifecycle.** Use exclusive creation for IDs, per-run mutual exclusion and atomic replacement for metadata and results. Persist last activity, ownership and state across interruptions. Manual and automatic cleanup use the effective retention in days since last activity, default seven, with zero meaning indefinite. Automatic cleanup runs when starting a new external execution. Delete only expired, inactive antz records. Record available timings, tool events, usage and costs without estimating missing metrics. The viewer is read-only. Same-user processes can deliberately read local logs.
+* **Lifecycle.** Use exclusive creation for IDs, per-run mutual exclusion and atomic replacement for metadata and results. Persist last activity, ownership and state across interruptions. Keep the latest result and append all turns to the event log. Manual and automatic cleanup use the effective retention in days since last activity, default seven, with zero meaning indefinite. Automatic cleanup runs when starting a new external execution. Delete only expired, inactive antz records. Record available timings, tool events, usage and costs without estimating missing metrics. The viewer is read-only. Same-user processes can deliberately read local logs.
 * **Config editing.** Default to the nearest configured directory, then Git root, then global scope. Support forced global and local editing, including explicit local creation outside Git. Show both scopes. Add, replace or remove entries by name. Distinguish inherit from explicit native. Detect executables on PATH, query native model catalogs where available, allow manual identifiers and collect effort when supported.
 * **Distribution.** Ship the `antz` executable via npm (proposed package `@edezacas/antz`) and `skills/antz/SKILL.md` via the skills installer. Keep ai-factory external to both. Publishing and changing the remote default branch are separate release decisions.
 

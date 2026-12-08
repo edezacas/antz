@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { closeSync, createReadStream, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
+import type { Run } from '../runs.js';
 import { record, type AgentRoute } from '../config.js';
 
 const policy = [
@@ -119,7 +120,7 @@ function checkSettings(initial: Record<string, unknown>, settings: Record<string
   }
 }
 
-async function preflight(binary: string, cwd: string, project: string, signal: AbortSignal) {
+async function preflight(binary: string, cwd: string, project: string, signal: AbortSignal, session?: string) {
   const child = spawn(binary, ['app-server', '--stdio', ...policy], {
     cwd, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
     stdio: ['pipe', 'pipe', 'ignore'],
@@ -133,22 +134,28 @@ async function preflight(binary: string, cwd: string, project: string, signal: A
 
   const reader = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const results = new Map<number, Record<string, unknown>>();
+  const expected = session ? [1, 2, 3, 4, 5] : [1, 2, 3, 4];
+  let missingSession = false;
   try {
     send('initialize', { clientInfo: { name: 'antz', version: '0.1.0' } }, 1);
     for await (const line of reader) {
       const response: unknown = JSON.parse(line);
-      if (!record(response) || typeof response.id !== 'number') continue;
-      if (!record(response.result)) break;
+      if (!record(response) || typeof response.id !== 'number' || !expected.includes(response.id)) continue;
+      if (!record(response.result)) {
+        missingSession = response.id === 5;
+        break;
+      }
       results.set(response.id, response.result);
       if (response.id === 1) {
         send('initialized', {});
         send('config/read', { cwd, includeLayers: true }, 2);
         send('configRequirements/read', {}, 3);
         send('hooks/list', { cwds: [cwd] }, 4);
+        if (session) send('thread/read', { threadId: session }, 5);
       }
-      if ([1, 2, 3, 4].every((id) => results.has(id))) break;
+      if (expected.every((id) => results.has(id))) break;
     }
-    if (results.size !== 4) throw new Error();
+    if (results.size !== expected.length && !missingSession) throw new Error();
   } catch {
     throw new Error(signal.aborted ? 'Codex execution interrupted' : 'Could not verify effective Codex configuration');
   } finally {
@@ -157,21 +164,30 @@ async function preflight(binary: string, cwd: string, project: string, signal: A
     child.kill();
     await closed.catch(() => {});
   }
+  if (session) {
+    const thread = results.get(5)?.thread;
+    if (missingSession || !record(thread) || thread.id !== session) {
+      throw new Error('The original Codex session is unavailable');
+    }
+    if (!record(thread.status) || !['idle', 'notLoaded'].includes(String(thread.status.type))) {
+      throw new Error('The original Codex session is active or its state cannot be verified');
+    }
+  }
   checkSettings(results.get(1)!, results.get(2)!, results.get(3)!, results.get(4)!, project);
 }
 
 export async function runCodex(route: Extract<AgentRoute, { harness: 'codex' }>,
-                               prompt: string, cwd: string, project: string) {
+                               prompt: string, cwd: string, project: string, run: Run, session?: string) {
   const binary = findCodex();
   const cancellation = new AbortController();
   const interrupt = () => cancellation.abort();
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
   try {
-    await preflight(binary, cwd, project, cancellation.signal);
+    await preflight(binary, cwd, project, cancellation.signal, session);
     const dir = mkdtempSync(join(tmpdir(), 'antz-'));
     try {
-      return await execute(binary, route, prompt, cwd, dir, cancellation.signal);
+      return await execute(binary, route, prompt, cwd, dir, cancellation.signal, run, session);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -182,39 +198,64 @@ export async function runCodex(route: Extract<AgentRoute, { harness: 'codex' }>,
 }
 
 async function execute(binary: string, route: Extract<AgentRoute, { harness: 'codex' }>,
-                       prompt: string, cwd: string, dir: string, signal: AbortSignal) {
+                       prompt: string, cwd: string, dir: string, signal: AbortSignal, run: Run, session?: string) {
   const finalFile = join(dir, 'final.txt');
-  const args = ['exec', ...policy, '--sandbox', 'read-only', '--skip-git-repo-check',
+  const invocation = session ? ['exec', 'resume'] : ['exec', '--sandbox', 'read-only'];
+  const args = [...invocation, ...policy, '--skip-git-repo-check',
     '--model', route.model, '--json', '--output-last-message', finalFile];
   if (route.effort !== undefined) args.push('-c', `model_reasoning_effort="${route.effort}"`);
-  const errors = openSync(join(dir, 'stderr.log'), 'wx', 0o600);
-  const events = openSync(join(dir, 'events.jsonl'), 'wx', 0o600);
+  if (session) args.push(session);
+  const child = spawn(binary, [...args, '-'], { cwd, signal, stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stdin.on('error', () => {});
+  let spawnError: NodeJS.ErrnoException | undefined;
+  child.on('error', (error) => { spawnError = error; });
+  const closed = new Promise<[number | null, NodeJS.Signals | null]>((done) => {
+    child.once('close', (code, term) => done([code, term]));
+  });
+  const stdout = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const stderr = createInterface({ input: child.stderr, crlfDelay: Infinity });
+  const forwardStderr = async () => {
+    for await (const text of stderr) run.event({ type: 'codex.stderr', text });
+  };
   try {
-    const child = spawn(binary, [...args, '-'], { cwd, signal, stdio: ['pipe', events, errors] });
-    child.stdin!.on('error', () => {});
-    child.stdin!.end(prompt, 'utf8');
-    // Wait for close even after an abort so the child releases its files before cleanup.
-    let spawnError: NodeJS.ErrnoException | undefined;
-    child.on('error', (error) => { spawnError = error; });
-    const [exit, killed] = await new Promise<[number | null, NodeJS.Signals | null]>((done) => {
-      child.once('close', (code, term) => done([code, term]));
-    });
+    if (child.pid !== undefined) {
+      run.metadata.harnessPid = child.pid;
+      run.save();
+    }
+    const captured = Promise.allSettled([
+      parseTurn(stdout, run, session).catch((error: unknown) => {
+        child.stdout.resume();
+        if (error instanceof SessionMismatch) child.kill();
+        throw error;
+      }),
+      forwardStderr(),
+    ]);
+    child.stdin.end(prompt, 'utf8');
+    const [exit, killed] = await closed;
+    const [parsed, stderrResult] = await captured;
+    if (parsed.status === 'rejected' && parsed.reason instanceof SessionMismatch) throw parsed.reason;
     if (signal.aborted || killed) throw new Error('Codex execution interrupted');
     if (spawnError) throw new Error(`Could not launch Codex (${spawnError.code ?? 'spawn error'})`);
     if (exit !== 0) throw new Error(`Codex exited with status ${exit}`);
-    const result = await parseTurn(join(dir, 'events.jsonl'));
+    if (stderrResult.status === 'rejected') throw stderrResult.reason;
+    if (parsed.status === 'rejected') throw parsed.reason;
+    const result = parsed.value;
     if (!existsSync(finalFile) || readFileSync(finalFile, 'utf8') !== result.response) {
       throw new Error('Codex did not produce a matching final reply');
     }
     return result;
   } finally {
-    closeSync(events);
-    closeSync(errors);
+    child.stdin.destroy();
+    stdout.close();
+    stderr.close();
+    child.kill();
+    await closed;
   }
 }
 
-async function parseTurn(path: string) {
-  const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
+class SessionMismatch extends Error {}
+
+async function parseTurn(lines: AsyncIterable<string>, run: Run, expected?: string) {
   let sessionId: string | undefined;
   let state: 'initial' | 'started' | 'completed' = 'initial';
   let response: string | undefined;
@@ -223,9 +264,15 @@ async function parseTurn(path: string) {
       if (!line.trim()) continue;
       const event: unknown = JSON.parse(line);
       if (!record(event) || typeof event.type !== 'string') throw new Error();
+      run.event(event);
       if (event.type === 'thread.started') {
         if (sessionId || state !== 'initial' || typeof event.thread_id !== 'string' || !event.thread_id) throw new Error();
+        if (expected && event.thread_id !== expected) {
+          throw new SessionMismatch('Codex opened a different session instead of resuming the original');
+        }
         sessionId = event.thread_id;
+        run.metadata.sessionId = sessionId;
+        run.save();
       } else if (event.type === 'turn.started') {
         if (!sessionId || state !== 'initial') throw new Error();
         state = 'started';
@@ -240,10 +287,8 @@ async function parseTurn(path: string) {
       }
     }
   } catch (error) {
-    if (error instanceof Error && error.message === 'Codex turn failed') throw error;
+    if (error instanceof SessionMismatch || (error instanceof Error && error.message === 'Codex turn failed')) throw error;
     throw new Error('Malformed Codex event stream');
-  } finally {
-    lines.close();
   }
   if (!sessionId || state !== 'completed' || !response) throw new Error('Codex did not complete a turn with a final reply');
   return { sessionId, response };

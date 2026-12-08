@@ -66,3 +66,21 @@ check assumes the Codex configuration stays stable between inspection and launch
 The host's usual Codex profile reports an enabled Postman MCP server. The live
 round trip used an authenticated scratch profile, followed by a scratch profile
 with an incompatible MCP server. [Codex permission profiles](https://learn.chatgpt.com/docs/permissions) · [Codex exec policy](https://github.com/openai/codex/blob/main/codex-rs/core/src/exec_policy.rs)
+
+## Stage 2 results
+
+The Codex 0.174.0 live test resumed the original session with `gpt-6.2-sol` at
+high effort after antz config changed to native. The resumed turn recalled a
+marker from the initial prompt. The shell still rejected a write with the
+scratch Codex profile's default set to `:workspace`. After the test deleted
+its native session, antz failed before launching another turn. The adapter
+reads the specific thread before dispatch and rejects any different session ID
+reported by exec. A direct `codex exec resume` probe against a missing UUID in
+0.174.0 also returned exit 1 and emitted no turn or thread events.
+[Codex thread lookup](https://learn.chatgpt.com/docs/app-server#read-a-stored-thread-without-resuming)
+
+Process tests cover linked worktree exclusion, tracked-file refusal, inherited
+retention, concurrent resume and cleanup, live log following, and orphaned
+harness processes. The store uses a per-run lock and preserves records when it
+cannot establish that the launcher and harness are both gone. This includes
+cases where the operating system still reports a recycled or unreaped PID.

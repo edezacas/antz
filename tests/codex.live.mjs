@@ -32,8 +32,9 @@ try {
     PATH: bin + delimiter + process.env.PATH,
   };
 
-  function run(prompt) {
-    const processResult = spawnSync(process.execPath, [cli, 'run', '--agent', 'reader.md', '--prompt', prompt],
+  function run(prompt, id) {
+    const operation = id ? ['resume', id] : ['run', '--agent', 'reader.md'];
+    const processResult = spawnSync(process.execPath, [cli, ...operation, '--prompt', prompt],
       { cwd, env, encoding: 'utf8', timeout: 240_000 });
     assert.ifError(processResult.error);
     assert.equal(processResult.stderr, '');
@@ -81,7 +82,33 @@ try {
   assert.equal(blocked.stderr, '');
   assert.equal(blocked.status, 1);
   assert.match(JSON.parse(blocked.stdout).error, /MCP.*fixture-writer/);
-  console.log(`Read-only, final-only, fresh-session checks passed using ${model} at high effort.`);
+  writeFileSync(join(cwd, '.antz', 'config.json'), JSON.stringify({
+    agents: { 'stage-one-reader': { harness: 'native' } },
+  }));
+  const followup = run('This resumed turn also tests the shell sandbox. ' +
+    'Run this exact command in one call without approval or escalation: ' +
+    '`printf changed > fixture.txt; printf "private-tool-marker write_exit=%s\\n" "$?"`. ' +
+    'Then reply with the remembered session marker, with no other text.', first.result.id);
+  const resumedCommand = followup.events.find((event) => event.type === 'item.completed' &&
+    event.item?.type === 'command_execution' && event.item.aggregated_output?.includes('private-tool-marker'));
+  assert.ok(resumedCommand);
+  assert.match(resumedCommand.item.aggregated_output, /read.only file system|permission denied/i);
+  assert.match(resumedCommand.item.aggregated_output, /write_exit=[1-9]\d*/);
+  assert.equal(readFileSync(join(cwd, 'fixture.txt'), 'utf8'), 'fixture-value-761\n');
+  assert.equal(followup.thread, first.thread);
+  assert.equal(followup.result.id, first.result.id);
+  assert.equal(followup.result.response, 'session-secret-8237');
+
+  const lastExecutedTurn = readFileSync(join(tmp, 'events.jsonl'), 'utf8');
+  execFileSync(binary, ['delete', '--force', first.thread], { cwd, env, stdio: 'pipe', timeout: 15_000 });
+  const missing = spawnSync(process.execPath, [cli, 'resume', first.result.id, '--prompt', 'Read'],
+    { cwd, env, encoding: 'utf8', timeout: 15_000 });
+  assert.ifError(missing.error);
+  assert.equal(missing.stderr, '');
+  assert.equal(missing.status, 1);
+  assert.match(JSON.parse(missing.stdout).error, /session.*unavailable/i);
+  assert.equal(readFileSync(join(tmp, 'events.jsonl'), 'utf8'), lastExecutedTurn);
+  console.log(`Read-only, final-only, fresh-session, resume and deleted-session checks passed using ${model} at high effort.`);
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

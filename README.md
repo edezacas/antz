@@ -25,17 +25,34 @@ Set the route in the project's `.antz/config.json` or in
 Give the agent Markdown file a YAML `name: reader` in its frontmatter. Put its
 instructions in the body and list any required skills in `skills`. Run these
 commands from the workspace. In the example, `$antz_checkout` is the absolute path
-to this repository.
+to this repository and `$run_id` is the ID returned by `run`.
 
 ```sh
 node "$antz_checkout/dist/cli.js" config --show
 node "$antz_checkout/dist/cli.js" run --agent ./reader.md --prompt-file ./task.txt
+node "$antz_checkout/dist/cli.js" resume "$run_id" --prompt "Check the second fixture."
+node "$antz_checkout/dist/cli.js" watch
+node "$antz_checkout/dist/cli.js" watch "$run_id"
+node "$antz_checkout/dist/cli.js" clean
 ```
 
-This iteration supports fresh, read-only Codex sessions. Use a Codex configuration
-whose permissions antz can verify. Active MCP servers, plugins, hooks and command
-policy files can block external runs. The diagnostic identifies the blocking
-configuration. Use `npm test` for the process fixtures. The live test accepts an
+Codex runs and resumptions use read-only workspace access. Active MCP servers,
+plugins, hooks and command policy files can block a turn when antz cannot verify
+its restrictions. The diagnostic identifies the blocking configuration.
+
+Run `watch` from a separate terminal in the same project. With a run ID it
+replays the recorded activity and follows the current turn to completion.
+Without an ID it follows active runs and new turns. Git projects keep logs in
+`.antz/runs/` at the worktree root and antz verifies the local Git exclusion.
+Outside Git, runs use the configured directory or
+`~/.local/state/antz/runs/`, scoped to the launch directory. Processes running
+as your account can deliberately read these files.
+
+New external runs and `clean` remove expired inactive records. Set
+`retentionDays` in config to change the default of seven days since last
+activity. Use zero for indefinite retention.
+
+Use `npm test` for the process fixtures. The live test accepts an
 absolute `ANTZ_LIVE_CODEX_BIN` and an authenticated, disposable
 `ANTZ_LIVE_CODEX_HOME` through the environment.
 

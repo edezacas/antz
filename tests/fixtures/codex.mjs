@@ -1,8 +1,9 @@
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
 
 const [command, ...args] = process.argv.slice(2);
 const home = homedir();
@@ -12,7 +13,7 @@ appendFileSync(join(home, 'calls'), command + '\n');
 if (command === 'app-server') {
   const input = createInterface({ input: process.stdin });
   for await (const line of input) {
-    const { id, method } = JSON.parse(line);
+    const { id, method, params } = JSON.parse(line);
     if (method === 'initialize') {
       console.log(JSON.stringify({ id, result: { platformOs: 'linux', codexHome: home } }));
     }
@@ -24,6 +25,11 @@ if (command === 'app-server') {
         ] },
       }));
     }
+    if (method === 'thread/read') {
+      console.log(JSON.stringify(mode === 'deleted'
+        ? { id, error: { code: -32600, message: 'thread not found' } }
+        : { id, result: { thread: { id: params.threadId, status: { type: 'notLoaded' } } } }));
+    }
     if (method === 'hooks/list') console.log(JSON.stringify({ id, result: { data: [{ hooks: [], errors: [] }] } }));
     if (method === 'configRequirements/read') {
       console.log(JSON.stringify({ id, result: { requirements: null } }));
@@ -34,9 +40,14 @@ if (command === 'app-server') {
   writeFileSync(join(home, 'input.json'), JSON.stringify({ args, prompt, cwd: process.cwd() }));
   console.error('private stderr marker');
   const event = (value) => console.log(JSON.stringify(value));
-  event({ type: 'thread.started', thread_id: randomUUID() });
+  const resumed = args.indexOf('resume');
+  const sessionId = resumed < 0 ? randomUUID() : args.at(-2);
+  event({ type: 'thread.started', thread_id: mode === 'wrong-session' ? randomUUID() : sessionId });
   event({ type: 'turn.started' });
   event({ type: 'item.completed', item: { type: 'agent_message', text: 'private intermediate marker' } });
+  if (mode === 'hold') {
+    for (let i = 0; i < 400 && !existsSync(join(home, 'release')); i++) await setTimeout(25);
+  }
   if (mode === 'malformed') console.log('{');
   if (mode === 'interrupt') process.kill(process.pid, 'SIGTERM');
   if (mode === 'error') {

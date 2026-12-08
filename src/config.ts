@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -32,15 +32,23 @@ function readSettings(path: string): Settings | undefined {
   return { path, values };
 }
 
-export function readConfig(cwd: string) {
-  let local: Settings | undefined;
+export function localConfigRoot(cwd: string) {
   for (let dir = cwd; ; dir = dirname(dir)) {
-    local = readSettings(join(dir, '.antz', 'config.json'));
-    if (local || dir === dirname(dir)) break;
+    try {
+      lstatSync(join(dir, '.antz', 'config.json'));
+      return dir;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    if (dir === dirname(dir)) return;
   }
+}
+
+export function readConfig(cwd: string) {
+  const localRoot = localConfigRoot(cwd);
+  const local = localRoot ? readSettings(join(localRoot, '.antz', 'config.json')) : undefined;
   const global = readSettings(join(homedir(), '.config', 'antz', 'config.json'));
   const sources = [local, global].filter((source) => source !== undefined);
-  const localRoot = local && dirname(dirname(local.path));
   return { sources, localRoot };
 }
 
@@ -73,10 +81,14 @@ export function agentRoute(sources: Settings[], name: string) {
 export function showConfig(sources: Settings[]) {
   const names = new Set(sources.flatMap((source) => Object.keys(entries(source))));
   const agents = Object.fromEntries([...names].map((name) => [name, agentRoute(sources, name)]));
-  const retention = sources.find((settings) => Object.hasOwn(settings.values, 'retentionDays'));
-  const value = retention ? retention.values.retentionDays : 7;
+  return { agents, retentionDays: retention(sources) };
+}
+
+export function retention(sources: Settings[]) {
+  const match = sources.find((settings) => Object.hasOwn(settings.values, 'retentionDays'));
+  const value = match ? match.values.retentionDays : 7;
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`Expected a non-negative integer retentionDays at ${retention?.path}`);
+    throw new Error(`Expected a non-negative integer retentionDays at ${match?.path}`);
   }
-  return { agents, retentionDays: { value, source: retention?.path ?? 'default' } };
+  return { value, source: match?.path ?? 'default' };
 }

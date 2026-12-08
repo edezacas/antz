@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { once } from 'node:events';
+import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -18,15 +20,24 @@ function fixture(t) {
   mkdirSync(join(cwd, '.antz'), { recursive: true });
   mkdirSync(join(home, '.config', 'antz'), { recursive: true });
   writeFileSync(join(cwd, 'reader.md'), '---\nname: reader\nskills: [missing]\n---\nRead a file.\n');
+  const env = { ...process.env, HOME: home, PATH: bin };
   return {
     cwd, home, bin,
+    start(args) {
+      const child = spawn(process.execPath, [cli, ...args], { cwd, env });
+      t.after(() => child.kill());
+      let stdout = '';
+      child.stdout.setEncoding('utf8').on('data', (text) => { stdout += text; });
+      const done = once(child, 'close');
+      return { child, stdout: () => stdout, done };
+    },
     config(scope, value) {
       const dir = scope === 'local' ? join(cwd, '.antz') : join(home, '.config', 'antz');
       writeFileSync(join(dir, 'config.json'), JSON.stringify(value));
     },
     call(args, directory = cwd) {
       const run = spawnSync(process.execPath, [cli, ...args], {
-        cwd: directory, env: { ...process.env, HOME: home, PATH: bin },
+        cwd: directory, env,
         encoding: 'utf8', timeout: 5000,
       });
       assert.ifError(run.error);
@@ -194,4 +205,226 @@ test('rejects agent access declarations outside the read-only Codex subset befor
     assert.match(result.body.error, /Codex.*(?:tools|disallowedTools)/);
   }
   assert.throws(() => readFileSync(join(project.home, 'calls')), { code: 'ENOENT' });
+});
+
+test('persists run records at the worktree root and excludes them through Git', (t) => {
+  const project = external(t);
+  const gitBin = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  symlinkSync(gitBin, join(project.bin, 'git'));
+  const original = join(project.home, 'source-worktree');
+  const git = (cwd, ...args) => execFileSync(gitBin, ['-C', cwd, ...args], { encoding: 'utf8' });
+  mkdirSync(original);
+  git(original, 'init', '-q');
+  git(original, '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture',
+    'commit', '-qm', 'Fixture', '--allow-empty');
+  const worktree = join(project.home, 'linked-worktree');
+  git(original, 'worktree', 'add', '-qb', 'worker', worktree);
+  const sub = join(worktree, 'sub');
+  mkdirSync(sub);
+  mkdirSync(join(worktree, '.antz'));
+  writeFileSync(join(worktree, '.antz', 'config.json'),
+    JSON.stringify({ agents: { fixture: { harness: 'codex', model: 'test-model', effort: 'low' } } }));
+  writeFileSync(join(sub, 'fixture.md'), '---\nname: fixture\n---\nRead a file.\n');
+  const args = ['run', '--agent', 'fixture.md', '--prompt', 'Read'];
+  const first = project.call(args, sub);
+  assert.equal(first.status, 0, first.body.error);
+  const dir = join(worktree, '.antz', 'runs', first.body.id);
+  const metadata = JSON.parse(readFileSync(join(dir, 'metadata.json'), 'utf8'));
+  assert.equal(metadata.id, first.body.id);
+  assert.equal(metadata.cwd, sub);
+  assert.equal(metadata.agentPath, join(sub, 'fixture.md'));
+  assert.equal(metadata.harness, 'codex');
+  assert.equal(metadata.model, 'test-model');
+  assert.equal(metadata.effort, 'low');
+  assert.equal(metadata.status, 'completed');
+  assert.ok(metadata.sessionId);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')), first.body);
+  const events = readFileSync(join(dir, 'events.jsonl'), 'utf8');
+  assert.match(events, /private intermediate marker/);
+  assert.match(events, /private stderr marker/);
+  assert.equal(git(worktree, 'status', '--short', '--untracked-files=all'), '?? sub/fixture.md\n');
+  assert.equal(project.call(args, sub).status, 0);
+  const exclude = git(worktree, 'rev-parse', '--path-format=absolute', '--git-path', 'info/exclude').trim();
+  assert.equal(readFileSync(exclude, 'utf8').match(/^\/\.antz\/$/gm)?.length, 1);
+  git(worktree, 'add', '-f', '.antz/config.json');
+  const blocked = project.call(args, sub);
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.body.error, /tracked.*\.antz/i);
+  assert.match(git(worktree, 'status', '--short'), /^A  \.antz\/config\.json/m);
+});
+
+test('resumes the original Codex session with stored settings and a fresh result', (t) => {
+  const project = external(t);
+  const original = project.call(runArgs);
+  const id = original.body.id;
+  const dir = join(project.cwd, '.antz', 'runs', id);
+  const metadata = () => JSON.parse(readFileSync(join(dir, 'metadata.json'), 'utf8'));
+  const sessionId = metadata().sessionId;
+  project.config('local', { agents: { reader: { harness: 'native' } } });
+  const sub = join(project.cwd, 'other');
+  mkdirSync(sub);
+  writeFileSync(join(sub, 'resume.txt'), 'Correction ñ\n');
+  const result = project.call(['resume', id, '--prompt-file', 'resume.txt'], sub);
+  assert.equal(result.status, 0, result.body.error);
+  assert.equal(result.body.id, id);
+  assert.equal(metadata().sessionId, sessionId);
+  assert.equal(metadata().turn, 2);
+  const input = JSON.parse(readFileSync(join(project.home, 'input.json'), 'utf8'));
+  assert.ok(input.args.includes('resume'));
+  assert.ok(input.args.includes(sessionId));
+  assert.equal(input.args[input.args.indexOf('--model') + 1], 'gpt-6.2-sol');
+  assert.ok(input.args.includes('model_reasoning_effort="high"'));
+  assert.equal(input.cwd, project.cwd);
+  assert.equal(input.prompt, 'Correction ñ\n');
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')), result.body);
+
+  writeFileSync(join(project.home, 'mode'), 'deleted');
+  const failed = project.call(['resume', id, '--prompt', 'Read']);
+  assert.equal(failed.status, 1);
+  assert.match(failed.body.error, /session.*unavailable/i);
+  assert.equal(metadata().sessionId, sessionId);
+  assert.equal(metadata().status, 'failed');
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')), failed.body);
+  const calls = readFileSync(join(project.home, 'calls'), 'utf8');
+  assert.equal(calls.match(/^exec$/gm).length, 2);
+
+  writeFileSync(join(project.home, 'mode'), 'wrong-session');
+  const wrong = project.call(['resume', id, '--prompt', 'Read']);
+  assert.equal(wrong.status, 1);
+  assert.equal(metadata().sessionId, sessionId);
+});
+
+async function waitFor(check) {
+  for (let i = 0; i < 200; i++) {
+    if (check()) return;
+    await setTimeout(25);
+  }
+  assert.fail('Timed out waiting for subprocess activity');
+}
+
+function expire(dir) {
+  const path = join(dir, 'metadata.json');
+  const metadata = JSON.parse(readFileSync(path, 'utf8'));
+  const old = new Date(Date.now() - 3 * 86_400_000);
+  writeFileSync(path, JSON.stringify({ ...metadata, lastActivityAt: old.toISOString() }));
+  utimesSync(join(dir, 'events.jsonl'), old, old);
+}
+
+test('watch follows new and existing runs, waits for complete lines and leaves the child running', async (t) => {
+  const project = external(t, 'hold');
+  const watch = project.start(['watch']);
+  await waitFor(() => watch.stdout().includes('Watching'));
+  const active = project.start(runArgs);
+  const runs = join(project.cwd, '.antz', 'runs');
+  await waitFor(() => watch.stdout().includes('private intermediate marker'));
+  const [id] = readdirSync(runs);
+  assert.match(watch.stdout(), /reader.*codex.*gpt-6\.2-sol/i);
+  const target = project.start(['watch', id]);
+  await waitFor(() => target.stdout().includes('private intermediate marker'));
+  const log = join(runs, id, 'events.jsonl');
+  appendFileSync(log, '{"type":"codex.stderr","text":"partial-');
+  await setTimeout(300);
+  assert.doesNotMatch(target.stdout(), /partial-/);
+  appendFileSync(log, 'line"}\n');
+  await waitFor(() => target.stdout().includes('partial-line'));
+  watch.child.kill('SIGINT');
+  await watch.done;
+  assert.equal(active.child.exitCode, null);
+  writeFileSync(join(project.home, 'release'), '');
+  assert.equal((await active.done)[0], 0);
+  assert.equal((await target.done)[0], 0);
+  assert.match(target.stdout(), /Status: stopped\nSecond line\./);
+  assert.match(target.stdout(), /Completed in \d+ ms/);
+  assert.doesNotMatch(active.stdout(), /private intermediate marker/);
+  const replay = project.start(['watch', id]);
+  assert.equal((await replay.done)[0], 0);
+  assert.match(replay.stdout(), /Status: stopped\nSecond line\./);
+});
+
+test('rejects concurrent resumes and preserves a live run during cleanup', async (t) => {
+  const project = external(t);
+  const original = project.call(runArgs);
+  const id = original.body.id;
+  const dir = join(project.cwd, '.antz', 'runs', id);
+  const logs = join(dir, 'events.jsonl');
+  project.config('local', { retentionDays: 1 });
+  writeFileSync(join(project.home, 'mode'), 'hold');
+  const resume = ['resume', id, '--prompt', 'Read'];
+  const first = project.start(resume);
+  await waitFor(() => readFileSync(logs, 'utf8').split('private intermediate marker').length > 2);
+  assert.equal(project.call(resume).status, 1);
+  expire(dir);
+  const cleaned = project.call(['clean']);
+  assert.deepEqual(cleaned, { status: 0, body: { removed: 0 } });
+  assert.ok(existsSync(dir));
+  writeFileSync(join(project.home, 'release'), '');
+  assert.equal((await first.done)[0], 0);
+});
+
+test('applies local retention, cleans expired runs on launch and preserves unrelated files', (t) => {
+  const project = external(t);
+  const route = { agents: { reader: { harness: 'codex', model: 'test-model' } } };
+  project.config('global', { retentionDays: 1 });
+  project.config('local', { ...route, retentionDays: 0 });
+  const a = project.call(runArgs);
+  const runs = join(project.cwd, '.antz', 'runs');
+  const dir = join(runs, a.body.id);
+  expire(dir);
+  const unrelated = join(runs, 'my-notes.txt');
+  writeFileSync(unrelated, 'keep');
+  assert.deepEqual(project.call(['clean']), { status: 0, body: { removed: 0 } });
+  assert.ok(existsSync(dir));
+  project.config('local', route);
+  const b = project.call(runArgs);
+  assert.equal(b.status, 0);
+  assert.ok(!existsSync(dir));
+  const later = join(runs, b.body.id);
+  expire(later);
+  assert.deepEqual(project.call(['clean']), { status: 0, body: { removed: 1 } });
+  assert.ok(!existsSync(later));
+  assert.equal(readFileSync(unrelated, 'utf8'), 'keep');
+});
+
+test('keeps an orphaned run while the harness process remains alive', async (t) => {
+  const project = external(t, 'hold');
+  const caller = project.start(runArgs);
+  const runs = join(project.cwd, '.antz', 'runs');
+  let id;
+  await waitFor(() => {
+    if (!existsSync(runs)) return false;
+    [id] = readdirSync(runs);
+    const log = id && join(runs, id, 'events.jsonl');
+    return log && existsSync(log) && readFileSync(log, 'utf8').includes('private intermediate marker');
+  });
+  const dir = join(runs, id);
+  const metadata = JSON.parse(readFileSync(join(dir, 'metadata.json'), 'utf8'));
+  assert.ok(metadata.harnessPid);
+  t.after(() => {
+    try { process.kill(metadata.harnessPid, 'SIGTERM'); } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  });
+  caller.child.kill('SIGKILL');
+  assert.equal((await caller.done)[1], 'SIGKILL');
+  project.config('local', { retentionDays: 1 });
+  expire(dir);
+  assert.deepEqual(project.call(['clean']), { status: 0, body: { removed: 0 } });
+  assert.equal(project.call(['resume', id, '--prompt', 'Read']).status, 1);
+  assert.ok(existsSync(dir));
+});
+
+test('scopes executions outside a configured project by original directory', (t) => {
+  const project = external(t);
+  unlinkSync(join(project.cwd, '.antz', 'config.json'));
+  project.config('global', { retentionDays: 1, agents: { reader: { harness: 'codex', model: 'test-model' } } });
+  writeFileSync(join(project.cwd, 'reader.md'), '---\nname: reader\n---\nRead a file.\n');
+  const elsewhere = join(project.home, 'elsewhere');
+  mkdirSync(elsewhere);
+  const original = project.call(runArgs);
+  assert.equal(original.status, 0, original.body.error);
+  const dir = join(project.home, '.local', 'state', 'antz', 'runs', original.body.id);
+  expire(dir);
+  assert.deepEqual(project.call(['clean'], elsewhere), { status: 0, body: { removed: 0 } });
+  assert.equal(project.call(['resume', original.body.id, '--prompt', 'Read'], elsewhere).status, 1);
+  assert.deepEqual(project.call(['clean']), { status: 0, body: { removed: 1 } });
 });
