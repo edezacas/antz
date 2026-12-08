@@ -1,5 +1,0 @@
----
-name: antz-implementer
-description: Confirms the test is red, then makes it pass.
-tools: Read, Write, Edit, Bash, Skill
----
