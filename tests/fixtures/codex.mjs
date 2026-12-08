@@ -45,6 +45,7 @@ if (command === 'app-server') {
   event({ type: 'thread.started', thread_id: mode === 'wrong-session' ? randomUUID() : sessionId });
   event({ type: 'turn.started' });
   event({ type: 'item.completed', item: { type: 'agent_message', text: 'private intermediate marker' } });
+  if (mode === 'delay') await setTimeout(10_000);
   if (mode === 'hold') {
     for (let i = 0; i < 400 && !existsSync(join(home, 'release')); i++) await setTimeout(25);
   }

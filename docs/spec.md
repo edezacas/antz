@@ -1,6 +1,8 @@
 # antz specification and implementation plan
 
-**Status** — Stages 1 and 2 cover read-only Codex runs, native routing, run records, explicit resume, watch and cleanup. See the [stage results](research.md#stage-2-results) for the live evidence.
+**Status** — antz supports read-only Codex runs, native routing, run records,
+explicit resume, watch and cleanup. The companion skill is installable from the
+checkout. See the [stage results](research.md#stage-3-results) for the live evidence.
 
 ## First iteration
 

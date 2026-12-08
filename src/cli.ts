@@ -121,6 +121,10 @@ async function resumeRun(id: string, message: string, cwd: string) {
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
+  if ((command === 'run' || command === 'resume') && process.env.ANTZ_CHILD === '1') {
+    output({ status: 'failed', error: 'An external agent cannot delegate through antz' }, 1);
+    return;
+  }
   const cwd = process.cwd();
   if (command === 'config' && args.length === 1 && args[0] === '--show') {
     output(showConfig(readConfig(cwd).sources));

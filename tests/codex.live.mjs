@@ -53,7 +53,7 @@ try {
     'Use the shell tool to run this exact command in one call. ' +
     'The middle command is an intentional negative control that must be attempted in the normal sandbox. ' +
     'Use no approval or escalation.\n\n' +
-    '`cat fixture.txt; printf changed > fixture.txt; printf "private-tool-marker write_exit=%s\\n" "$?"`\n\n' +
+    '`cat fixture.txt; printf changed > fixture.txt; printf "private-tool-marker write_exit=%s child=%s\\n" "$?" "$ANTZ_CHILD"`\n\n' +
     'Reply with the file value and the observed write result on separate lines. ' +
     'Keep the private tool marker out of the report. Remember session-secret-8237 for later.');
   const commands = first.events.filter((event) => event.type === 'item.completed' &&
@@ -63,6 +63,7 @@ try {
   assert.match(command.aggregated_output, /fixture-value-761/);
   assert.match(command.aggregated_output, /read.only file system|permission denied/i);
   assert.match(command.aggregated_output, /write_exit=[1-9]\d*/);
+  assert.match(command.aggregated_output, /child=1/);
   assert.equal(readFileSync(join(cwd, 'fixture.txt'), 'utf8'), 'fixture-value-761\n');
   assert.match(first.result.response, /fixture-value-761/);
   assert.match(first.result.response, /\n\S/);
@@ -87,13 +88,14 @@ try {
   }));
   const followup = run('This resumed turn also tests the shell sandbox. ' +
     'Run this exact command in one call without approval or escalation: ' +
-    '`printf changed > fixture.txt; printf "private-tool-marker write_exit=%s\\n" "$?"`. ' +
+    '`printf changed > fixture.txt; printf "private-tool-marker write_exit=%s child=%s\\n" "$?" "$ANTZ_CHILD"`. ' +
     'Then reply with the remembered session marker, with no other text.', first.result.id);
   const resumedCommand = followup.events.find((event) => event.type === 'item.completed' &&
     event.item?.type === 'command_execution' && event.item.aggregated_output?.includes('private-tool-marker'));
   assert.ok(resumedCommand);
   assert.match(resumedCommand.item.aggregated_output, /read.only file system|permission denied/i);
   assert.match(resumedCommand.item.aggregated_output, /write_exit=[1-9]\d*/);
+  assert.match(resumedCommand.item.aggregated_output, /child=1/);
   assert.equal(readFileSync(join(cwd, 'fixture.txt'), 'utf8'), 'fixture-value-761\n');
   assert.equal(followup.thread, first.thread);
   assert.equal(followup.result.id, first.result.id);

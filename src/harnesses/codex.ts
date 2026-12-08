@@ -10,6 +10,7 @@ import { record, type AgentRoute } from '../config.js';
 const policy = [
   '-c', 'approval_policy="never"',
   '-c', 'sandbox_mode="read-only"',
+  '-c', 'shell_environment_policy.set.ANTZ_CHILD="1"',
   '--disable', 'multi_agent',
   '--disable', 'multi_agent_v2',
 ];

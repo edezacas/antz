@@ -56,6 +56,21 @@ Use `npm test` for the process fixtures. The live test accepts an
 absolute `ANTZ_LIVE_CODEX_BIN` and an authenticated, disposable
 `ANTZ_LIVE_CODEX_HOME` through the environment.
 
+## Install the companion skill
+
+Put the built `antz` executable on PATH, then install the skill from the checkout.
+Select your orchestrator with the skill installer's agent option. This command
+installs it for Claude Code.
+
+```sh
+npx skills add "$antz_checkout" --skill antz -a claude-code
+```
+
+The skill is discoverable before subagent launch or resume. It routes using the
+agent definition and antz configuration. Run the Opus activation cases with
+`npm run test:claude`. Set `ANTZ_LIVE_CLAUDE_PLUGIN` to the installed ai-factory
+plugin directory to include its workflows.
+
 See the [specification and implementation plan](docs/spec.md) for command
 contracts and later stages. The [research notes](docs/research.md) record the CLI
 probes and compatibility findings. The annotated `legacy` tag preserves the

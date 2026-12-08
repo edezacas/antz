@@ -35,9 +35,9 @@ function fixture(t) {
       const dir = scope === 'local' ? join(cwd, '.antz') : join(home, '.config', 'antz');
       writeFileSync(join(dir, 'config.json'), JSON.stringify(value));
     },
-    call(args, directory = cwd) {
+    call(args, directory = cwd, extraEnv = {}) {
       const run = spawnSync(process.execPath, [cli, ...args], {
-        cwd: directory, env,
+        cwd: directory, env: { ...env, ...extraEnv },
         encoding: 'utf8', timeout: 5000,
       });
       assert.ifError(run.error);
@@ -427,4 +427,17 @@ test('scopes executions outside a configured project by original directory', (t)
   assert.deepEqual(project.call(['clean'], elsewhere), { status: 0, body: { removed: 0 } });
   assert.equal(project.call(['resume', original.body.id, '--prompt', 'Read'], elsewhere).status, 1);
   assert.deepEqual(project.call(['clean']), { status: 0, body: { removed: 1 } });
+});
+
+test('rejects launch and resume inside an external agent even when routing would be native', (t) => {
+  const project = fixture(t);
+  const marker = { ANTZ_CHILD: '1' };
+  const id = '7aa1a59b-f63f-45d7-9be7-437c266c6874';
+  for (const args of [runArgs, ['resume', id, '--prompt', 'Read']]) {
+    const attempt = project.call(args, project.cwd, marker);
+    assert.equal(attempt.status, 1);
+    assert.equal(attempt.body.status, 'failed');
+    assert.match(attempt.body.error, /external agent.*delegat/i);
+  }
+  assert.equal(project.call(['config', '--show'], project.cwd, marker).status, 0);
 });

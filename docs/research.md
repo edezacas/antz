@@ -84,3 +84,42 @@ retention, concurrent resume and cleanup, live log following, and orphaned
 harness processes. The store uses a per-run lock and preserves records when it
 cannot establish that the launcher and harness are both gone. This includes
 cases where the operating system still reports a recycled or unreaped PID.
+
+## Stage 3 results
+
+The skills installer copied the checkout's skill to `.claude/skills/antz/` in a
+scratch project. Claude Code 2.1.339 used `claude-opus-5-5` for the activation
+trials. The parent prompts omitted the name of the antz skill. Seven cases
+passed with a controlled Codex process. Direct launch, launch requested by
+another skill, and resume selected antz before dispatch. The built-in Explore
+launch consulted effective config and made one native call. An unrelated
+arithmetic request used neither antz nor a subagent. The background case let
+Claude's Bash task finish and retrieved its final JSON. The installed
+`ai-factory:review-change` case resolved the plugin's verifier Markdown and
+launched it through antz.
+
+The installed `ai-factory:delegate` case resumed a prepared fixture plan.
+Opus loaded antz, resolved the plugin's implementer Markdown and called
+`antz run` once. The read-only adapter rejected the implementer's write
+tools, Claude received that error, and the fixture stayed intact. The first
+trial activated antz and stopped at a denied compound Bash call. The rerun
+used individually authorized read commands to reach the dispatch.
+
+In the first trials, Claude loaded the skill but batched the executable with
+shell probes. The session's permission policy rejected the combined calls.
+The revised skill asks for a standalone antz call, which the allowed command
+rule accepted. The initial version therefore had activation evidence and
+failed dispatch evidence. The association depends on Claude's skill selection
+and tool permissions. [Claude skills](https://code.claude.com/docs/en/skills)
+· [Claude background commands](https://code.claude.com/docs/en/interactive-mode#background-bash-commands)
+
+A separate live case ran Opus through antz and Codex 0.174.0 on `gpt-6.2-sol`.
+The original report reached Claude. The Codex live tests observed
+`ANTZ_CHILD=1` in the shell on launch and resume. CLI process tests confirmed
+that marked children cannot launch or resume through antz. Codex also runs
+with its native subagent features disabled. The marker guards cooperative
+child execution.
+
+Run the cases with `npm run test:claude`. The plugin cases use
+`ANTZ_LIVE_CLAUDE_PLUGIN` and the real-Codex variant uses the same
+`ANTZ_LIVE_CODEX_BIN` and `ANTZ_LIVE_CODEX_HOME` inputs as the Codex live test.
