@@ -34,7 +34,10 @@ Start with TypeScript, Node's argument parser, child processes, filesystem and t
 * **Watch and long runs.** Tail append-only events from a second process. Follow existing active runs and new arrivals, preserve partial JSONL lines between reads, and close a single-run watch after its terminal event. Treat tool output as untrusted terminal text. Private logs are visible to same-user processes that deliberately read them. In Claude use the native background Bash task and retrieve its final command output. Exercise background completion, disabled background tasks, cancellation and parent exit. A killed client may leave a native service turn active. [Claude background commands](https://code.claude.com/docs/en/interactive-mode#background-bash-commands)
 * **Recursion.** Mark external child execution and have the CLI reject nested dispatch before launching another process. Verify whether the marker reaches tools executed by a shared or private harness server. The child instructions and harness-native child-tool restrictions must also cover native delegation. Exercise review-change's self-review branch. A process marker alone cannot enforce a security boundary.
 
-## Validation sequence for discussion
+## Initial validation sequence
+
+The [implementation plan](spec.md) records the current order. The first
+complete development cycle now uses Claude Code and Codex.
 
 1. **One real Codex round trip.** Begin with failing CLI tests for native routing and one configured external agent. Use a disposable Git repo, manually written configuration, both prompt forms and an executable fixture. Capture a real Codex turn with a benign tool call, verify a final multiline report byte for byte, preserve stderr isolation and observe the session ID. Compare two fresh sessions with distinct input markers. Include a missing required skill and a denied operation. Keep the wizard and second adapter for later.
 2. **Resume, persistence and observation.** Resume the exact ID after changing config. Race two resumes, kill the caller at persistence boundaries, test stale ownership, expiry and watch from a second terminal. Repeat real session recovery and verify a deleted session fails. Test the private run directory against Git status and the unchanged scope checker.
@@ -123,3 +126,27 @@ child execution.
 Run the cases with `npm run test:claude`. The plugin cases use
 `ANTZ_LIVE_CLAUDE_PLUGIN` and the real-Codex variant uses the same
 `ANTZ_LIVE_CODEX_BIN` and `ANTZ_LIVE_CODEX_HOME` inputs as the Codex live test.
+
+## Codex workspace writes
+
+The writable route checks both the agent's antz access and the native Codex
+sandbox before a model turn. It also checks native access again when resuming.
+This keeps read-only runs read-only in a write-capable user profile. The
+adapter rejects additional native writable roots and still rejects enabled tools
+or policies whose workspace restrictions it cannot inspect. The sandbox
+provides workspace-level permissions. The calling workflow's scope checker
+enforces the stage's file list. [Codex workspace sandbox](https://learn.chatgpt.com/docs/permissions)
+
+In the live fixture, Claude Code 2.1.339 used Opus 5.5 and the installed
+ai-factory 0.13.0 plugin. `delegate` routed the implementer to Codex 0.174.0
+with GPT-6.2 Sol and high effort. The trace showed the regression test fail
+before the source change and pass afterward. The existing gate and scope
+scripts passed, and Claude committed stage `801b894` and stopped at the
+checkpoint. After resuming the same Claude conversation, the verifier ran
+in a fresh, read-only Codex session and returned `pass`. The branch was clean.
+
+The earlier fixture left whitespace semantics ambiguous and asked the verifier
+to infer test ordering from a single commit. The revised fixture defines
+`String.prototype.trim` behavior and checks test ordering directly in the
+implementer's trace. The final evidence combines the recorded stage and the
+review completed from its checkpoint.

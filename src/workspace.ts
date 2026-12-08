@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { closeSync, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
 function git(cwd: string, ...args: string[]) {
@@ -10,6 +10,11 @@ function git(cwd: string, ...args: string[]) {
 
 function pathOutput(output: string) {
   return output.replace(/\r?\n$/, '');
+}
+
+export function insideProject(project: string, path: string) {
+  const location = relative(project, path);
+  return location !== '..' && !location.startsWith('..' + sep) && !isAbsolute(location);
 }
 
 export function workspace(cwd: string, localRoot?: string) {

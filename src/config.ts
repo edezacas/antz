@@ -2,9 +2,9 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export type AgentRoute =
-  | { harness: 'native' }
-  | { harness: 'codex'; model: string; effort?: string };
+export type CodexAccess = 'read-only' | 'workspace-write';
+export type CodexRoute = { harness: 'codex'; model: string; effort?: string; access?: CodexAccess };
+export type AgentRoute = { harness: 'native' } | CodexRoute;
 
 type Settings = { path: string; values: Record<string, unknown> };
 
@@ -67,10 +67,12 @@ export function agentRoute(sources: Settings[], name: string) {
       route = { harness: 'native' };
     } else if (record(value) && value.harness === 'codex' &&
         typeof value.model === 'string' && value.model.trim() &&
+        (value.access === undefined || value.access === 'read-only' || value.access === 'workspace-write') &&
         (value.effort === undefined || (typeof value.effort === 'string' &&
           ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(value.effort)))) {
       route = { harness: 'codex', model: value.model };
       if (value.effort !== undefined) route.effort = value.effort;
+      if (value.access !== undefined) route.access = value.access;
     } else {
       throw new Error(`Invalid or unsupported agent configuration for ${name} at ${settings.path}`);
     }

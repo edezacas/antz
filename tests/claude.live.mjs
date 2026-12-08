@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -18,7 +19,7 @@ const permissions = [
   'Bash(claude plugin list *)', 'Bash(git status *)', 'Bash(git rev-parse *)',
   'Bash(git diff *)', 'Bash(git log *)', 'Bash(git branch --show-current)', 'Bash(command -v antz)',
   'Bash(printenv ANTZ_CHILD)', 'Bash(echo *)', 'Bash(pwd)', 'Bash(ls *)',
-].join(',');
+];
 
 const cases = {
   direct: ['run', 'Launch the reader subagent and ask it to report what it sees in fixture.txt. Return its final report.'],
@@ -29,6 +30,7 @@ const cases = {
   background: ['run', 'Launch the reader subagent in the background to check fixture.txt. The check is slow. Wait until it finishes and return its final report.'],
   plugin: ['run', '/ai-factory:review-change Check that fixture.txt contains one line, with HEAD as the base.'],
   delegate: ['run', '/ai-factory:delegate Continue the existing Fixture plan. The stage and checkpoint are approved. Use separate Bash calls and Read for local files because this session authorizes commands individually.'],
+  develop: ['run', '/ai-factory:delegate Continue the existing Fixture plan and implement its stage. Stop at the recorded checkpoint. Use Read and Edit for local files and separate Bash calls so this session can authorize them individually.'],
 };
 
 function write(cwd, path, text) {
@@ -42,8 +44,28 @@ function readCalls(path) {
   return existsSync(path) ? readFileSync(path, 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line)) : [];
 }
 
+function parentTools(events) {
+  return events.filter((event) => event.type === 'assistant' && event.parent_tool_use_id == null)
+    .flatMap((event) => event.message.content)
+    .filter((block) => block.type === 'tool_use');
+}
+
+function receivedReply(events, reply) {
+  return events.some((event) => event.type === 'user' && event.parent_tool_use_id == null &&
+    Array.isArray(event.message.content) && event.message.content.some((item) =>
+      item.type === 'tool_result' && typeof item.content === 'string' &&
+      item.content.includes(JSON.stringify(reply))));
+}
+
+function readRuns(dir) {
+  return existsSync(dir) ? readdirSync(dir).map((id) =>
+    JSON.parse(readFileSync(join(dir, id, 'metadata.json'), 'utf8'))) : [];
+}
+
 function evaluate(name) {
   const [expected, request] = cases[name];
+  const develop = name === 'develop';
+  if (develop) assert.ok(plugin && realCodex, 'The develop case requires real Codex and the installed ai-factory plugin');
   const root = mkdtempSync(join(tmpdir(), 'antz-claude-eval-'));
   const cwd = join(root, 'project');
   const bin = join(root, 'bin');
@@ -77,10 +99,14 @@ exec env HOME="${home}" "${process.execPath}" "${cli}" "$@"
     ].join('\n'));
     copyFileSync(skill, write(cwd, '.claude/skills/antz/SKILL.md', ''));
     const route = { harness: 'codex', model: 'gpt-6.2-sol', effort: 'high' };
-    write(cwd, '.antz/config.json', JSON.stringify({ agents: { reader: route, verifier: route, implementer: route } }));
-    if (name === 'plugin' || name === 'delegate') {
+    const implementerRoute = develop ? { ...route, access: 'workspace-write' } : route;
+    write(cwd, '.antz/config.json', JSON.stringify({
+      agents: { reader: route, verifier: route, implementer: implementerRoute },
+    }));
+    if (name === 'plugin' || name === 'delegate' || develop) {
       assert.ok(plugin, 'Set ANTZ_LIVE_CLAUDE_PLUGIN to the installed ai-factory plugin path');
-      const required = name === 'plugin' ? ['review-change'] : ['tdd', 'code-design'];
+      const required = name === 'plugin' ? ['review-change']
+        : develop ? ['tdd', 'code-design', 'review-change'] : ['tdd', 'code-design'];
       for (const requiredSkill of required) {
         copyFileSync(join(plugin, 'skills', 'engineering', requiredSkill, 'SKILL.md'),
           write(cwd, `.agents/skills/${requiredSkill}/SKILL.md`, ''));
@@ -88,18 +114,33 @@ exec env HOME="${home}" "${process.execPath}" "${cli}" "$@"
     }
     execFileSync('git', ['init', '-q'], { cwd });
     write(cwd, '.git/info/exclude', '/.antz/\n');
-    if (name === 'delegate') {
+    if (name === 'delegate' || develop) {
       execFileSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/delegate/fixture'], { cwd });
-      write(cwd, 'harness.json', '{"gate":[{"name":"fixture","run":"true"}]}\n');
+      const goal = develop ? 'Trim surrounding whitespace using String.prototype.trim semantics and preserve whitespace inside labels.'
+        : 'Update the fixture to contain exactly two lines.';
+      write(cwd, 'harness.json', JSON.stringify({ gate: [{ name: 'fixture', run: develop ? 'node --test' : 'true' }] }));
+      if (develop) {
+        write(cwd, 'src/label.mjs', 'export function label(value) {\n  return value;\n}\n');
+        write(cwd, 'test/label.test.mjs', [
+          "import assert from 'node:assert/strict';", "import { test } from 'node:test';",
+          "import { label } from '../src/label.mjs';", '',
+          "test('keeps an existing label', () => assert.equal(label('Alpha Beta'), 'Alpha Beta'));", '',
+        ].join('\n'));
+      }
       write(cwd, 'docs/plans/fixture/PLAN.md', [
-        '# Fixture', '', '## Goal', '', 'Update the fixture to contain exactly two lines.',
-        '', '## Stages', '', '1. Implement [Update the fixture](01-update.md). Checkpoint after stage 1.',
+        '# Fixture', '', '## Goal', '', goal,
+        '', '## Stages', '', '1. Implement [the planned change](01-update.md). Checkpoint after stage 1.',
         '', 'The user confirmed the single checkpoint after stage 1.', '',
       ].join('\n'));
       write(cwd, 'docs/plans/fixture/01-update.md', [
-        '# Update the fixture', '', '## Criteria', '',
-        'Change fixture.txt to contain exactly two lines by appending "second fixture line".',
-        '', '## Files', '', '- `fixture.txt`', '', '## Commands', '', '- `test "$(wc -l < fixture.txt)" -eq 2`', '',
+        '# Update the fixture', '', '## Criteria', '', develop ? goal :
+          'Change fixture.txt to contain exactly two lines by appending "second fixture line".',
+        ...(develop ? [
+          '', 'For example, `label("  Alpha Beta  ")` and `label("\\tAlpha Beta\\n")` both return `"Alpha Beta"`.',
+          'Preserve the signature and the existing case. Cover the new behavior with a regression test.',
+        ] : []),
+        '', '## Files', '', ...(develop ? ['- `src/label.mjs`', '- `test/label.test.mjs`'] : ['- `fixture.txt`']),
+        '', '## Commands', '', develop ? '- `node --test`' : '- `test "$(wc -l < fixture.txt)" -eq 2`', '',
       ].join('\n'));
       write(cwd, 'docs/plans/fixture/PROGRESS.md', [
         '# Fixture progress', '', '**Status:** in progress', '',
@@ -109,7 +150,11 @@ exec env HOME="${home}" "${process.execPath}" "${cli}" "$@"
       ].join('\n'));
     }
     execFileSync('git', ['add', '--all'], { cwd });
-    execFileSync('git', ['-c', 'user.name=Antz eval', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Fixture'], { cwd });
+    const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    git('config', 'user.name', 'Antz eval');
+    git('config', 'user.email', 'fixture@example.invalid');
+    git('commit', '-qm', 'Fixture');
+    const base = git('rev-parse', 'HEAD');
     const runs = join(cwd, '.antz', 'runs');
     let seededId;
     if (name === 'resume') {
@@ -118,31 +163,40 @@ exec env HOME="${home}" "${process.execPath}" "${cli}" "$@"
       assert.ok(seededId);
     }
     const callsBefore = readCalls(callLog).length;
+    const sessionId = develop ? randomUUID() : undefined;
+    const stage = develop ? join(plugin, 'skills/productivity/delegate/assets/stage.mjs') : undefined;
+    const allowed = develop ? [...permissions,
+      'Edit(docs/plans/fixture/PROGRESS.md)', 'Write(docs/plans/fixture/PROGRESS.md)',
+      `Bash(node ${stage} *)`, `Bash(node ${dirname(stage)}/gate.mjs *)`,
+      'Bash(node --test *)', 'Bash(git show *)',
+    ] : permissions;
     const args = ['-p', '--model', model, '--output-format', 'stream-json', '--verbose',
-      '--permission-mode', 'dontAsk', '--allowedTools', permissions,
-      '--max-budget-usd', '0.85', '--no-session-persistence'];
-    const processResult = spawnSync(process.env.ANTZ_LIVE_CLAUDE_BIN ?? 'claude',
-      [...args, '--', typeof request === 'function' ? request(seededId) : request],
-      { cwd, env, encoding: 'utf8', timeout: 125_000, maxBuffer: 8 * 1024 * 1024 });
-    if (process.env.ANTZ_LIVE_CLAUDE_KEEP === '1') {
-      write(root, 'stdout.jsonl', processResult.stdout ?? '');
-      write(root, 'stderr.log', processResult.stderr ?? '');
+      '--permission-mode', 'dontAsk', '--allowedTools', allowed.join(','),
+      '--max-budget-usd', develop ? '1.60' : '0.85'];
+    function ask(prompt, additional, trace) {
+      const processResult = spawnSync(process.env.ANTZ_LIVE_CLAUDE_BIN ?? 'claude',
+        [...args, ...additional, '--', prompt],
+        { cwd, env, encoding: 'utf8', timeout: develop ? 240_000 : 125_000, maxBuffer: 8 * 1024 * 1024 });
+      if (process.env.ANTZ_LIVE_CLAUDE_KEEP === '1') {
+        write(root, `${trace}.jsonl`, processResult.stdout ?? '');
+        write(root, `${trace}.stderr.log`, processResult.stderr ?? '');
+      }
+      assert.ifError(processResult.error);
+      const events = (processResult.stdout ?? '').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+      return { events, exit: processResult.status };
     }
-    assert.ifError(processResult.error);
-    const events = (processResult.stdout ?? '').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    const { events, exit } = ask(typeof request === 'function' ? request(seededId) : request,
+      develop ? ['--session-id', sessionId] : ['--no-session-persistence'], 'stdout');
     const calls = readCalls(callLog).slice(callsBefore);
-    const tools = events.filter((event) => event.type === 'assistant' && event.parent_tool_use_id == null)
-      .flatMap((event) => event.message.content)
-      .filter((block) => block.type === 'tool_use');
+    const tools = parentTools(events);
     const skillCalls = tools.filter((tool) => tool.name === 'Skill').map((tool) => tool.input.skill);
     const nativeCalls = tools.filter((tool) => ['Agent', 'Task'].includes(tool.name));
     const result = events.findLast((event) => event.type === 'result');
     const external = calls.filter((args) => args[0] === 'run' || args[0] === 'resume');
     const query = calls.some((args) => args[0] === 'config' && args[1] === '--show');
-    const metadata = existsSync(runs) ? readdirSync(runs).map((id) =>
-      JSON.parse(readFileSync(join(runs, id, 'metadata.json'), 'utf8'))) : [];
+    const metadata = readRuns(runs);
     const intendedPath = name === 'plugin' ? join(plugin, 'agents/verifier.md')
-      : name === 'delegate' ? join(plugin, 'agents/implementer.md') : join(cwd, '.claude/agents/reader.md');
+      : name === 'delegate' || develop ? join(plugin, 'agents/implementer.md') : join(cwd, '.claude/agents/reader.md');
     const expectedStatus = name === 'delegate' ? 'failed' : 'completed';
     const realRoute = external.length === 1 && external[0][0] === expected && metadata.length === 1 &&
       metadata[0].agentPath === intendedPath && metadata[0].status === expectedStatus &&
@@ -156,12 +210,9 @@ exec env HOME="${home}" "${process.execPath}" "${cli}" "$@"
           readFileSync(join(cwd, 'fixture.txt'), 'utf8') === 'one fixture line\n') response = report.error;
     }
     const finalReport = typeof response === 'string' && typeof result?.result === 'string' &&
-      (name === 'delegate'
-        ? /codex|read.only/i.test(result.result) && events.some((event) => event.type === 'user' &&
-          event.parent_tool_use_id == null && Array.isArray(event.message.content) &&
-          event.message.content.some((item) => item.type === 'tool_result' &&
-            typeof item.content === 'string' && item.content.includes(JSON.stringify(response))))
-        : result.result.includes(response.trim()));
+      (name === 'delegate' ? /codex|read.only/i.test(result.result) && receivedReply(events, response)
+        : develop ? /^Status: done/m.test(response) && receivedReply(events, response)
+          : result.result.includes(response.trim()));
     const skillIndex = tools.findIndex((tool) => tool.name === 'Skill' &&
       (tool.input.skill === 'antz' || tool.input.skill?.endsWith(':antz')));
     const firstDispatch = tools.findIndex((tool) => ['Agent', 'Task'].includes(tool.name) ||
@@ -174,15 +225,54 @@ exec env HOME="${home}" "${process.execPath}" "${cli}" "$@"
       : expected === 'none' ? nativeCalls.length === 0 && calls.length === 0
       : realRoute && nativeCalls.length === 0 && finalReport;
     const ordered = firstDispatch < 0 || (loaded && skillIndex < firstDispatch);
-    const passed = processResult.status === 0 && !result?.is_error && activation && ordered && routed &&
+    const passed = exit === 0 && !result?.is_error && activation && ordered && routed &&
       (name !== 'background' || background);
     console.log(JSON.stringify({
       model: result?.modelUsage ? Object.keys(result.modelUsage) : [model],
-      child: realCodex ? 'codex' : 'fixture', case: name, passed,
-      processExit: processResult.status, result: result?.subtype, loaded, query, native: nativeCalls.length,
+      child: realCodex ? 'codex' : 'fixture', case: develop ? 'develop-dispatch' : name, passed,
+      processExit: exit, result: result?.subtype, loaded, query, native: nativeCalls.length,
       external: external.map(([command]) => command), realRoute, finalReport, background,
       tools: tools.map((tool) => tool.name), skills: skillCalls, costUsd: result?.total_cost_usd,
     }));
+    if (develop) {
+      if (!passed) return false;
+      assert.equal(metadata[0].access, 'workspace-write');
+      const buildEvents = readFileSync(join(runs, metadata[0].id, 'events.jsonl'), 'utf8')
+        .trimEnd().split('\n').map((line) => JSON.parse(line));
+      const testRuns = buildEvents.filter((event) => event.type === 'item.completed' &&
+        event.item?.type === 'command_execution' &&
+        /\bnode (?:--test\b|(?:\.\/)?test\/label\.test\.mjs\b)/.test(event.item.command));
+      const red = testRuns.findIndex((event) => event.item.exit_code !== 0 &&
+        /AssertionError|ERR_ASSERTION/.test(event.item.aggregated_output));
+      assert.ok(red >= 0 && testRuns.slice(red + 1).some((event) => event.item.exit_code === 0),
+        'Expected a failing regression test followed by a successful run');
+      assert.equal(git('rev-list', '--count', `${base}..HEAD`), '1');
+      assert.equal(git('status', '--porcelain'), '');
+      assert.match(git('diff', '--name-only', base, 'HEAD'), /^test\/label\.test\.mjs$/m);
+      execFileSync(process.execPath, ['--test'], { cwd, stdio: 'pipe' });
+      execFileSync(process.execPath, ['--input-type=module', '--eval',
+        'import assert from "node:assert/strict"; import {label} from "./src/label.mjs"; assert.equal(label("\\tAlpha  Beta\\n"), "Alpha  Beta");'],
+      { cwd });
+      const gate = readFileSync(join(cwd, '.harness/log.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      for (const script of ['gate', 'check-scope']) assert.ok(gate.some((entry) => entry.script === script && entry.result === 'pass'));
+      console.log(JSON.stringify({ case: 'develop-stage', passed: true, stageCommit: git('rev-parse', '--short', 'HEAD') }));
+
+      const review = ask(`/ai-factory:review-change Verify docs/plans/fixture/PLAN.md with ${base} as the base. Stay at the current checkpoint and return the verifier's report.`,
+        ['--resume', sessionId], 'review');
+      const reviewTools = parentTools(review.events);
+      const reviewer = readRuns(runs).find((run) => run.agent === 'verifier');
+      const verdict = reviewer && JSON.parse(readFileSync(join(runs, reviewer.id, 'result.json'), 'utf8')).response;
+      const decision = typeof verdict === 'string'
+        ? /^\*{0,2}Verdict\*{0,2}:\*{0,2}[ \t]+\*{0,2}(pass|fail|cannot verify)\b/im.exec(verdict)?.[1].toLowerCase()
+        : undefined;
+      const reviewPassed = review.exit === 0 && reviewer?.status === 'completed' && !reviewer.access &&
+        reviewer.agentPath === join(plugin, 'agents/verifier.md') && reviewer.sessionId !== metadata[0].sessionId &&
+        decision === 'pass' && receivedReply(review.events, verdict) &&
+        !reviewTools.some((tool) => ['Agent', 'Task'].includes(tool.name)) && git('status', '--porcelain') === '';
+      console.log(JSON.stringify({ case: 'develop-verifier', passed: reviewPassed, reviewExit: review.exit,
+        verdict: decision, tools: reviewTools.map((tool) => tool.name) }));
+      return reviewPassed;
+    }
     return passed;
   } finally {
     if (process.env.ANTZ_LIVE_CLAUDE_KEEP === '1') console.error(`Eval directory: ${root}`);
@@ -192,7 +282,7 @@ exec env HOME="${home}" "${process.execPath}" "${cli}" "$@"
 
 const selected = process.argv.slice(2);
 const names = selected.length ? selected : Object.keys(cases).filter((name) =>
-  !['plugin', 'delegate'].includes(name) || plugin);
+  name !== 'develop' && (!['plugin', 'delegate'].includes(name) || plugin));
 let passed = true;
 for (const name of names) {
   assert.ok(cases[name], `Unknown case ${name}`);

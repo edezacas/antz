@@ -1,8 +1,9 @@
 # antz specification and implementation plan
 
-**Status** — antz supports read-only Codex runs, native routing, run records,
-explicit resume, watch and cleanup. The companion skill is installable from the
-checkout. See the [stage results](research.md#stage-3-results) for the live evidence.
+**Status** — antz supports Codex runs, native routing, run records, explicit
+resume, watch and cleanup. The companion skill is installable from the checkout.
+The [live Claude Code and Codex trial](research.md#codex-workspace-writes)
+completed an implementation stage and its read-only verification.
 
 ## First iteration
 
@@ -39,8 +40,9 @@ Implement one behavior at a time. Start with a failing observable test, make it 
 | 1b. Read-only Codex round trip | One foreground process, unique run ID, captured session ID, final-only JSON | With the real CLI in a disposable repo, read a known value through a tool and return it in a multiline reply. Compare the decoded response with the native final reply. Check both caller streams for an intermediate marker. A second fresh run has a different native session ID and receives no prior message. Observe an actual denied shell write and confirm the fixture is unchanged. For an incompatible MCP configuration, verify failure before inference. Use executable fixtures for malformed events, interruption and exit zero without a final reply. |
 | 2. Run records, resume, watch and clean | Store metadata, append-only JSONL activity and final result in `.antz/runs/<id>/`. Resume accepts the same two exclusive prompt options and a run ID. `watch [id]` and `clean` operate on the project store. | Resume continues the original native session with its stored cwd, definition reference, harness, model and effort after config changes. Missing native session fails. Race two resumes and cleanup. Kill the owner mid-turn and preserve uncertain or active runs. A separate watcher sees activity before completion and new runs after startup. Closing it leaves the run alive. Test interrupted JSONL writes, historical replay and literal final reports. |
 | 3. Companion skill | Small installable skill covering external and native launch, resume and errors. A known agent without a definite Markdown path uses effective config to decide whether it can run natively. An external mapping requires the path. | With the plugin installed in Claude Code, repeat Opus trials for direct launch, delegation from another skill, resume and a task requiring no delegation. Read traces to verify antz is consulted before dispatch, the correct path is used, a native agent runs once and an external child never recursively delegates. Exercise long-running Bash completion from the parent. Record misses before proposing any integration change. |
-| 4. Writable agents and OpenCode | Extend access deliberately, with tests for the actual restrictions of each supported harness. Add OpenCode v2 launch and existing-session resume. | Run a GLM task that edits an allowed fixture. Verify independently with the caller's commands. Observe multiple tool events, preserve only the final reply on return, resume the same session and demonstrate failure when that session is deleted. A denied approval terminates with a bounded diagnosis. Validate cancellation against the native service. |
-| 5. Configuration, distribution and acceptance | Interactive config, package and skill installation, end-to-end delegation | From a scratch npm prefix, install the packed CLI and execute its bin. Inspect package contents and install the skill into a fresh client. In ordinary Claude Code with Opus, run ai-factory delegate unchanged. Observe the GLM implementer, force a correction and resume it, run gate/scope checks and invoke the Codex verifier. Check native routing for an unmapped agent and verify the parent transcript contains only final reports or bounded execution errors from antz. |
+| 4. Claude Code and Codex development cycle | Add per-agent opt-in to Codex workspace writes and finish a development stage with the unchanged ai-factory plugin. | Opus invokes delegate, the skill routes the implementer to Codex, and the implementer adds a regression test and changes the allowed source. The delegate gate and scope checker pass and the orchestrator commits at the checkpoint. Resume the same Claude conversation and invoke a fresh Codex verifier with read-only access. Verify the parent transcript includes the final responses from antz. |
+| 5. Configuration and distribution | Interactive config, package and skill installation. | From a scratch npm prefix, install the packed CLI and execute its bin. Inspect package contents and install the skill into a fresh client. Keep native routing and harness-specific model selection available. |
+| Later. Additional harnesses | Evaluate OpenCode, Pi and agy as separate adapters. | Verify each installed CLI's launch, session, permissions and event contract with real turns. Confirm a deleted native session returns a failure and measure cancellation against any native service involved. |
 
 ### Stage 1 work order
 
@@ -50,6 +52,18 @@ Implement one behavior at a time. Start with a failing observable test, make it 
 4. Run the real Codex checks in a disposable Git repository. Compare the returned report with the native final reply, verify that both caller streams exclude intermediate output, confirm two distinct native session IDs and record the denied write and the unchanged fixture. Record which checks passed and which remain unverified.
 
 Use private temporary files for stage 1 capture. Durable history and the watcher arrive in stage 2. A failed live check remains a failed or unverified acceptance criterion even when deterministic tests pass.
+
+### Codex workspace writes
+
+Codex agent entries may set `access` to `workspace-write`. Read-only is the
+default, including for stored runs created before this field existed. An
+explicit write request requires the effective native Codex config to already
+select workspace write through `sandbox_mode` or the built-in `:workspace`
+profile. antz checks this before starting a turn and fails preflight for
+unsupported access, additional writable roots or other policy it cannot
+verify. Reopening a run keeps the stored access and checks the current native
+policy again. Codex enforces its workspace sandbox. The calling workflow
+enforces limits on which files belong to a task.
 
 ## Contracts for subsequent stages
 

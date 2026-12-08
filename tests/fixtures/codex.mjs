@@ -19,8 +19,11 @@ if (command === 'app-server') {
     }
     if (method === 'config/read') {
       const mcp_servers = mode === 'mcp' ? { writer: { enabled: true } } : {};
+      const sandbox_mode = mode.startsWith('workspace') && !args.includes('sandbox_mode="read-only"')
+        ? 'workspace-write' : 'read-only';
+      const sandbox_workspace_write = mode === 'workspace-extra' ? { writable_roots: ['/extra'] } : null;
       console.log(JSON.stringify({
-        id, result: { config: { mcp_servers, plugins: {}, approval_policy: 'never', sandbox_mode: 'read-only' }, layers: [
+        id, result: { config: { mcp_servers, plugins: {}, approval_policy: 'never', sandbox_mode, sandbox_workspace_write }, layers: [
           { name: { type: 'user', file: join(home, 'config.toml') }, disabledReason: null },
         ] },
       }));
@@ -38,6 +41,9 @@ if (command === 'app-server') {
 } else if (command === 'exec') {
   const prompt = readFileSync(0, 'utf8');
   writeFileSync(join(home, 'input.json'), JSON.stringify({ args, prompt, cwd: process.cwd() }));
+  if (mode === 'workspace' && (args.includes('workspace-write') || args.includes('sandbox_mode="workspace-write"'))) {
+    writeFileSync('change.txt', 'workspace edit');
+  }
   console.error('private stderr marker');
   const event = (value) => console.log(JSON.stringify(value));
   const resumed = args.indexOf('resume');

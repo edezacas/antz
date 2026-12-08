@@ -1,21 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { record } from './config.js';
+import { record, type CodexRoute } from './config.js';
+import { insideProject } from './workspace.js';
 
 export type RunResult = { id: string } & (
   { status: 'completed'; response: string } | { status: 'failed'; error: string }
 );
 
-export type RunMetadata = {
+export type RunMetadata = CodexRoute & {
   id: string;
   project: string;
   cwd: string;
   agent: string;
   agentPath: string;
-  harness: 'codex';
-  model: string;
-  effort?: string;
   sessionId?: string;
   status: 'running' | RunResult['status'];
   turn: number;
@@ -164,7 +162,9 @@ export function loadRun(runs: string, project: string, id: string) {
     const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
     if (!record(value) || value.id !== id || value.project !== project || value.harness !== 'codex' ||
         typeof value.agent !== 'string' || typeof value.agentPath !== 'string' || !isAbsolute(value.agentPath) ||
-        typeof value.cwd !== 'string' || !isAbsolute(value.cwd) || typeof value.model !== 'string' ||
+        typeof value.cwd !== 'string' || !isAbsolute(value.cwd) || !insideProject(project, value.cwd) ||
+        typeof value.model !== 'string' ||
+        (value.access !== undefined && value.access !== 'read-only' && value.access !== 'workspace-write') ||
         (value.effort !== undefined && (typeof value.effort !== 'string' || !/^[a-z]+$/.test(value.effort))) ||
         (value.sessionId !== undefined && (typeof value.sessionId !== 'string' || !runId.test(value.sessionId))) ||
         (value.ownerPid !== undefined && !pid(value.ownerPid)) ||

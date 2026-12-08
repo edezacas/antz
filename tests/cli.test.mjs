@@ -441,3 +441,54 @@ test('rejects launch and resume inside an external agent even when routing would
   }
   assert.equal(project.call(['config', '--show'], project.cwd, marker).status, 0);
 });
+
+test('allows workspace edits only with opt-in in both antz and native Codex', (t) => {
+  const project = external(t, 'workspace');
+  const route = { harness: 'codex', model: 'gpt-6.2-sol', effort: 'high' };
+  const path = join(project.cwd, 'change.txt');
+  writeFileSync(join(project.cwd, 'reader.md'),
+    '---\nname: reader\ntools: Read, Edit, Write, Bash, Grep, Glob\n---\nEdit a file.\n');
+  project.config('local', { agents: { reader: route } });
+  assert.equal(project.call(runArgs).status, 1);
+  assert.ok(!existsSync(path));
+
+  project.config('local', { agents: { reader: { ...route, access: 'workspace-write' } } });
+  writeFileSync(join(project.home, 'mode'), 'ok');
+  const denied = project.call(runArgs);
+  assert.equal(denied.status, 1);
+  assert.match(denied.body.error, /Codex.*workspace-write/);
+  assert.ok(!existsSync(path));
+
+  writeFileSync(join(project.home, 'mode'), 'workspace-extra');
+  const extra = project.call(runArgs);
+  assert.equal(extra.status, 1);
+  assert.match(extra.body.error, /additional writable roots/);
+
+  writeFileSync(join(project.home, 'mode'), 'workspace');
+  const enabled = project.call(runArgs);
+  assert.equal(enabled.status, 0, enabled.body.error);
+  assert.equal(readFileSync(path, 'utf8'), 'workspace edit');
+  const metadata = JSON.parse(readFileSync(join(project.cwd, '.antz', 'runs', enabled.body.id, 'metadata.json'), 'utf8'));
+  assert.equal(metadata.access, 'workspace-write');
+
+  project.config('local', { agents: { reader: { harness: 'native' } } });
+  unlinkSync(path);
+  const resumed = project.call(['resume', enabled.body.id, '--prompt', 'Edit again']);
+  assert.equal(resumed.status, 0, resumed.body.error);
+  assert.equal(readFileSync(path, 'utf8'), 'workspace edit');
+  writeFileSync(join(project.home, 'mode'), 'ok');
+  const disabled = project.call(['resume', enabled.body.id, '--prompt', 'Edit again']);
+  assert.equal(disabled.status, 1);
+  assert.match(disabled.body.error, /Codex.*workspace-write/);
+});
+
+test('rejects unknown access levels and workspaces outside the saved project', (t) => {
+  const project = external(t, 'workspace');
+  const id = project.call(runArgs).body.id;
+  const path = join(project.cwd, '.antz', 'runs', id, 'metadata.json');
+  const metadata = JSON.parse(readFileSync(path, 'utf8'));
+  writeFileSync(path, JSON.stringify({ ...metadata, cwd: project.home }));
+  assert.equal(project.call(['resume', id, '--prompt', 'Read']).status, 1);
+  project.config('local', { agents: { reader: { harness: 'codex', model: 'model', access: 'full' } } });
+  assert.equal(project.call(runArgs).status, 2);
+});

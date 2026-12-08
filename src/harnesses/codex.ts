@@ -2,29 +2,31 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Run } from '../runs.js';
-import { record, type AgentRoute } from '../config.js';
+import { record, type CodexAccess, type CodexRoute } from '../config.js';
+import { insideProject } from '../workspace.js';
 
 const policy = [
   '-c', 'approval_policy="never"',
-  '-c', 'sandbox_mode="read-only"',
   '-c', 'shell_environment_policy.set.ANTZ_CHILD="1"',
   '--disable', 'multi_agent',
   '--disable', 'multi_agent_v2',
 ];
 
-export function checkAgentAccess(fields: Record<string, unknown>) {
+export function checkAgentAccess(fields: Record<string, unknown>, access: CodexAccess = 'read-only') {
   for (const key of ['disallowedTools', 'permissionMode', 'mcpServers', 'hooks', 'isolation']) {
     if (fields[key] !== undefined) throw new Error(`Codex cannot enforce agent field ${key}`);
   }
   if (fields.tools === undefined) return;
+  const allowed = ['Bash', 'Read', 'Grep', 'Glob'];
+  if (access === 'workspace-write') allowed.push('Edit', 'Write');
   const tools = typeof fields.tools === 'string'
     ? fields.tools.split(',').map((tool) => tool.trim()) : fields.tools;
   if (!Array.isArray(tools) || !tools.includes('Bash') ||
-      tools.some((tool) => !['Bash', 'Read', 'Grep', 'Glob'].includes(tool))) {
-    throw new Error('Codex read-only runs require tools compatible with read-only Bash');
+      tools.some((tool) => !allowed.includes(tool))) {
+    throw new Error(`Codex ${access} runs require tools compatible with that workspace policy`);
   }
 }
 
@@ -47,7 +49,8 @@ const configured = (value: unknown) =>
   (typeof value !== 'object' || Object.keys(value).length > 0);
 
 function checkSettings(initial: Record<string, unknown>, settings: Record<string, unknown>,
-                       managed: Record<string, unknown>, hooks: Record<string, unknown>, project: string) {
+                       managed: Record<string, unknown>, hooks: Record<string, unknown>,
+                       project: string, access: CodexAccess) {
   const config = settings.config;
   if (!record(config) || !Array.isArray(settings.layers) || !record(config.mcp_servers) ||
       !record(config.plugins) || typeof initial.codexHome !== 'string' ||
@@ -58,12 +61,12 @@ function checkSettings(initial: Record<string, unknown>, settings: Record<string
 
   for (const [name, server] of Object.entries(config.mcp_servers)) {
     if (!record(server) || server.enabled !== false) {
-      throw new Error(`Cannot guarantee workspace read-only access with Codex MCP server ${name}`);
+      throw new Error(`Cannot verify workspace restrictions with Codex MCP server ${name}`);
     }
   }
   for (const [name, plugin] of Object.entries(config.plugins)) {
     if (!record(plugin) || plugin.enabled !== false) {
-      throw new Error(`Cannot verify workspace read-only access with Codex plugin ${name}`);
+      throw new Error(`Cannot verify workspace restrictions with Codex plugin ${name}`);
     }
   }
   for (const entry of hooks.data) {
@@ -71,19 +74,19 @@ function checkSettings(initial: Record<string, unknown>, settings: Record<string
       throw new Error('Codex did not report its effective hooks');
     }
     if (entry.errors.length || entry.hooks.some((hook) => !record(hook) || hook.enabled !== false)) {
-      throw new Error('Cannot guarantee workspace read-only access with the configured Codex hooks');
+      throw new Error('Cannot verify workspace restrictions with the configured Codex hooks');
     }
   }
   // The requirements RPC does not expose managed exec-policy rules.
   if (managed.requirements !== null) {
-    throw new Error('Cannot verify workspace read-only access with managed Codex requirements');
+    throw new Error('Cannot verify workspace restrictions with managed Codex requirements');
   }
   if (config.default_permissions != null && ![':read-only', ':workspace'].includes(String(config.default_permissions))) {
-    throw new Error('Cannot verify Codex read-only access with a custom permission profile');
+    throw new Error('Cannot verify Codex workspace restrictions with a custom permission profile');
   }
   for (const key of ['notify', 'orchestrator', 'browser_use', 'computer_use', 'experimental_thread_store_endpoint']) {
     if (configured(config[key])) {
-      throw new Error(`Cannot verify workspace read-only access with Codex setting ${key}`);
+      throw new Error(`Cannot verify workspace restrictions with Codex setting ${key}`);
     }
   }
 
@@ -106,23 +109,39 @@ function checkSettings(initial: Record<string, unknown>, settings: Record<string
       throw new Error(`Cannot inspect Codex command policies in ${directory}`);
     }
     const rule = files.find((file) => file.endsWith('.rules'));
-    if (rule) throw new Error(`Cannot verify read-only access with Codex policy ${join(directory, rule)}`);
+    if (rule) throw new Error(`Cannot verify workspace restrictions with Codex policy ${join(directory, rule)}`);
   }
 
   for (const location of [initial.codexHome, config.log_dir, config.sqlite_home]) {
     if (typeof location !== 'string') continue;
-    const path = relative(project, resolve(location));
-    if (path === '' || (path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path))) {
-      throw new Error('Codex state must be stored outside the read-only workspace');
+    if (insideProject(project, resolve(location))) {
+      throw new Error('Codex state must be stored outside the workspace');
     }
   }
-  if (config.sandbox_mode !== 'read-only' || config.approval_policy !== 'never') {
+  if (config.approval_policy !== 'never') {
+    throw new Error('Codex did not accept the requested noninteractive policy');
+  }
+  if (access === 'workspace-write') {
+    const nativeWrite = config.default_permissions === ':workspace'
+      ? config.sandbox_mode == null || config.sandbox_mode === access
+      : config.default_permissions == null && config.sandbox_mode === access;
+    if (!nativeWrite) {
+      throw new Error('Codex must already authorize workspace-write in its native settings');
+    }
+    if (record(config.sandbox_workspace_write) && configured(config.sandbox_workspace_write.writable_roots)) {
+      throw new Error('Codex workspace-write with additional writable roots cannot be used by antz');
+    }
+  } else if (config.sandbox_mode !== 'read-only') {
     throw new Error('Codex did not accept the requested read-only sandbox and noninteractive policy');
   }
 }
 
-async function preflight(binary: string, cwd: string, project: string, signal: AbortSignal, session?: string) {
-  const child = spawn(binary, ['app-server', '--stdio', ...policy], {
+async function preflight(binary: string, cwd: string, project: string, access: CodexAccess,
+                         signal: AbortSignal, session?: string) {
+  const args = ['app-server', '--stdio', ...policy];
+  // Inspect the native mode before supplying any write-capable sandbox flags.
+  if (access === 'read-only') args.push('-c', 'sandbox_mode="read-only"');
+  const child = spawn(binary, args, {
     cwd, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
     stdio: ['pipe', 'pipe', 'ignore'],
   });
@@ -174,10 +193,10 @@ async function preflight(binary: string, cwd: string, project: string, signal: A
       throw new Error('The original Codex session is active or its state cannot be verified');
     }
   }
-  checkSettings(results.get(1)!, results.get(2)!, results.get(3)!, results.get(4)!, project);
+  checkSettings(results.get(1)!, results.get(2)!, results.get(3)!, results.get(4)!, project, access);
 }
 
-export async function runCodex(route: Extract<AgentRoute, { harness: 'codex' }>,
+export async function runCodex(route: CodexRoute,
                                prompt: string, cwd: string, project: string, run: Run, session?: string) {
   const binary = findCodex();
   const cancellation = new AbortController();
@@ -185,7 +204,7 @@ export async function runCodex(route: Extract<AgentRoute, { harness: 'codex' }>,
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
   try {
-    await preflight(binary, cwd, project, cancellation.signal, session);
+    await preflight(binary, cwd, project, route.access ?? 'read-only', cancellation.signal, session);
     const dir = mkdtempSync(join(tmpdir(), 'antz-'));
     try {
       return await execute(binary, route, prompt, cwd, dir, cancellation.signal, run, session);
@@ -198,11 +217,12 @@ export async function runCodex(route: Extract<AgentRoute, { harness: 'codex' }>,
   }
 }
 
-async function execute(binary: string, route: Extract<AgentRoute, { harness: 'codex' }>,
+async function execute(binary: string, route: CodexRoute,
                        prompt: string, cwd: string, dir: string, signal: AbortSignal, run: Run, session?: string) {
   const finalFile = join(dir, 'final.txt');
-  const invocation = session ? ['exec', 'resume'] : ['exec', '--sandbox', 'read-only'];
-  const args = [...invocation, ...policy, '--skip-git-repo-check',
+  const access = route.access ?? 'read-only';
+  const invocation = session ? ['exec', 'resume'] : ['exec', '--sandbox', access];
+  const args = [...invocation, ...policy, '-c', `sandbox_mode="${access}"`, '--skip-git-repo-check',
     '--model', route.model, '--json', '--output-last-message', finalFile];
   if (route.effort !== undefined) args.push('-c', `model_reasoning_effort="${route.effort}"`);
   if (session) args.push(session);

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { preparePrompt, readAgent, readText } from './agent.js';
@@ -7,7 +8,7 @@ import { agentRoute, localConfigRoot, readConfig, retention, showConfig } from '
 import { checkAgentAccess, runCodex } from './harnesses/codex.js';
 import { cleanRuns, createRun, loadRun, lockRun, runId, running, type Run, type RunResult } from './runs.js';
 import { watchRuns } from './watch.js';
-import { protectGit, rejectTracked, workspace } from './workspace.js';
+import { insideProject, protectGit, rejectTracked, workspace } from './workspace.js';
 
 function output(value: object, exit = 0) {
   process.stdout.write(JSON.stringify(value) + '\n');
@@ -68,9 +69,9 @@ async function newRun(path: string, message: string, cwd: string) {
     cleanRuns(runs, project, days);
     ({ run, unlock } = createRun(runs, {
       id, project, cwd, agent: agent.name, agentPath: resolve(path),
-      harness: route.harness, model: route.model, effort: route.effort,
+      harness: route.harness, model: route.model, effort: route.effort, access: route.access,
     }));
-    checkAgentAccess(agent.fields);
+    checkAgentAccess(agent.fields, route.access);
     const { response } = await runCodex(route, prompt, cwd, project, run);
     result = { id, status: 'completed', response };
   } catch (error) {
@@ -102,6 +103,9 @@ async function resumeRun(id: string, message: string, cwd: string) {
       if (running(run.metadata)) throw new Error('Run is still active');
       const { sessionId } = run.metadata;
       if (!sessionId) throw new Error('Run has no resumable Codex session');
+      if (!insideProject(project, realpathSync(run.metadata.cwd))) {
+        throw new Error('The saved working directory is outside this project');
+      }
       run.resume();
       try {
         const { response } = await runCodex(run.metadata, message, run.metadata.cwd, project, run, sessionId);
